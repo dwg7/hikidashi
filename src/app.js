@@ -65,11 +65,12 @@ async function start() {
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   $('field').style.flex = `0 0 ${$('field').offsetHeight}px`;
   const size = { w: $('map').clientWidth, h: $('map').clientHeight };
-  const many = want.items.length > 20; let tight, lead, fixed, frame, plan;
+  const many = want.items.filter((it) => it.group === 0).length > 20; let tight, lead, fixed, frame, plan;
+  // 文字の大きさは初めの組の件数で決める。直しを重ねて行が増えても、変わらない
   // 幅 15cm で貼ると約 6 ポイント。件数が多い図と、そのままでは入りきらない図は約 5 ポイント
   for (tight of many ? [true] : [false, true]) {
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
-    fixed = want.stamp ? [lead.stamp(want.stamp)] : [];
+    fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
     ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight));
     if (!plan.missing.length) break;

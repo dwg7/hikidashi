@@ -29,9 +29,9 @@ const Lead = (() => {
       return { w, h, legs, marks, box };
     });
     // 左上の四角書き。置いた場所を返す
-    function stamp(text) {
+    function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
-      const r = { x: m, y: m, w: Math.ceil(pen.measureText(text).width + f), h: Math.ceil(f * 1.6) };
+      const h = Math.ceil(f * 1.6), r = { x: m, y: m + nth * (h + m), w: Math.ceil(pen.measureText(text).width + f), h };
       svg.append(make('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: '#fff', stroke: '#b3261e', 'stroke-width': f * 0.12 }), make('text', { x: r.x + f / 2, y: r.y + f * 1.16, 'font-size': f, 'font-weight': 700, fill: '#b3261e' }, text));
       return r;
     }

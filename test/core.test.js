@@ -14,12 +14,14 @@ test('エンコードの有無・二重・全角で同じ', () => {
 test('読めないものは理由を付けて止める', () => {
   const p = (s) => Intent.parse(s).problem;
   a.match(p('#題/甲@43,144:孤立'), /三つ/); a.match(p('#題/きのう/県/甲@43,144:孤立'), /日付/); a.match(p(HEAD), /一つも/);
+  for (const v of ['訓練', '試験(仮)', '写真', '追加']) a.match(p(`#題/1月3日/${v}/甲@43,144:孤立`), /出どころ/);
   a.match(p(HEAD + '甲@144,43:孤立'), /範囲の外/); a.match(p(HEAD + '甲@43,144'), /状況/); a.match(p(HEAD + '甲@43:孤立'), /読み取れません/);
-  a.match(p(HEAD + '甲@43,144:孤立/'.repeat(51)), /51 件/); a.ok(Intent.parse('https://x/').empty);
+  a.match(p(HEAD + '甲@43,144:孤立/'.repeat(51)), /51 件/); a.equal(p(HEAD + '甲@43,144:孤立/'.repeat(50) + '乙@43,144:孤立:外す'), undefined); a.ok(Intent.parse('https://x/').empty);
 });
 test('図全体の頼みと、件に付ける言葉を読む', () => {
   const r = Intent.parse(HEAD + '訓練(くんれん)/写真/甲@43,144:通行止め:外す/乙@43,144:孤立:町名まで/追加/丙港@43,144:岸壁使用不可');
-  a.equal(r.problem, undefined); a.equal(r.stamp, '訓練(くんれん)'); a.equal(r.photo, true); a.equal(r.items[0].off, true); a.equal(r.items[1].coarse, true); a.deepEqual(r.items.map((i) => i.group), [0, 0, 1]); a.equal(r.items[2].states[0].kind, 'その他');
+  a.equal(r.problem, undefined); a.deepEqual(r.stamps, ['訓練(くんれん)']); a.equal(r.photo, true); a.equal(r.items[0].off, true); a.equal(r.items[1].coarse, true); a.deepEqual(r.items.map((i) => i.group), [0, 0, 1]); a.equal(r.items[2].states[0].kind, 'その他');
+  a.deepEqual(Intent.parse(HEAD + '試験(位置は仮の値)/甲@43,144:孤立/訓練').stamps, ['訓練', '試験(位置は仮の値)']);
   a.match(Intent.parse(HEAD + '洪水マップ/甲@43,144:孤立').problem, /洪水マップ/); a.match(Intent.parse(HEAD + '甲@43,144:孤立:外す').problem, /一つも/);
 });
 test('町名までの件があれば、狭い範囲でも小縮尺のまま', () => {

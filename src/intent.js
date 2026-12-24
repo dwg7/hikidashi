@@ -6,7 +6,7 @@
 const Intent = (() => {
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
-  const MAX = 50, OTHER = 'その他';
+  const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
   const FLAGS = { 重要: 'key', 町名まで: 'coarse', 外す: 'off' };
 
   function parse(input) {
@@ -18,12 +18,13 @@ const Intent = (() => {
     const fail = (problem) => ({ text, problem });
     const [title, asof, source, ...rows] = text.split('/').map((v) => v.trim()).filter(Boolean);
     if ([title, asof, source].some((v) => !v || v.includes('@'))) return fail('はじめに、題名、時点、出どころの三つを書きます。');
+    if (source === '写真' || source === '追加' || STAMP.test(source)) return fail(`出どころがありません。三つ目が「${source}」になっています。`);
     if (!/\d/.test(asof)) return fail(`時点に日付がありません: ${asof}`);
     if (!rows.length) return fail('地点が一つも書かれていません。');
-    const items = [], split = (v) => v.split(':').map((x) => x.trim()).filter(Boolean); let group = 0, stamp = null, photo = false;
+    const items = [], split = (v) => v.split(':').map((x) => x.trim()).filter(Boolean); let group = 0, stamps = [], photo = false;
     for (const row of rows) {
       if (!row.includes('@')) {
-        if (row === '写真') photo = true; else if (row === '追加') group++; else if (/^(訓練|試験)(\(.{1,20}\))?$/.test(row)) stamp = row;
+        if (row === '写真') photo = true; else if (row === '追加') group++; else if (STAMP.test(row)) stamps = [...stamps.filter((v) => v.slice(0, 2) !== row.slice(0, 2)), row].sort((a, b) => b.startsWith('訓練') - a.startsWith('訓練')); // 訓練と試験は並べて出す。片方がもう片方を消さない
         else return fail(`「${row}」という頼みは、この地図では受けられません。`);
         continue;
       }
@@ -37,8 +38,9 @@ const Intent = (() => {
       items.push({ ...item, states: said });
     }
     if (!items.some((it) => !it.off)) return fail('地点が一つも残っていません。');
-    if (items.length > MAX) return fail(`地点が ${items.length} 件あります。${MAX} 件までに分けてください。`);
-    return { text, title, asof, source, items, stamp, photo };
+    const shown = items.filter((it) => !it.off).length;
+    if (shown > MAX) return fail(`地点が ${shown} 件あります。${MAX} 件までに分けてください。`);
+    return { text, title, asof, source, items, stamps, photo };
   }
   return { parse, KINDS };
 })();
