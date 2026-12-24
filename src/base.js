@@ -27,6 +27,9 @@ const Base = (() => {
   let bare = false, drawn = 0;
   const NONE = '図の範囲の画像を、配信元から一枚も取得できません。沖の海だけの範囲か、配信元の都合です。陸の地点を一つ足すか、時間をおいて開き直してください。';
   function serve(maplibre) {
+    // ワーカーは HTML に埋め込んである。名前の終わりの .cjs は、ES モジュールではないと MapLibre に伝える印。
+    // モジュールのワーカーにすると、ファイルを直接開いたとき (file://) に data: で読もうとし、ページの CSP に止められる
+    maplibre.setWorkerUrl(`${URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' }))}#worker.cjs`);
     maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (im) drawn++; else bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
   }
   const served = (address) => address.replace('https://', 'sheet://');

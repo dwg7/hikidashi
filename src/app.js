@@ -153,7 +153,7 @@ async function start() {
   lead.dress(Range.style(frame.scale)); const legendOf = (mode, live) => (mode === 'line' ? kindsOf(live) : []); lead.plate(null, legendOf(Range.style(frame.scale), shown), { corner: plan.corner });
   const photo = want.photo, stamps = fixed; // stamps: 四角書き
   Base.serve(maplibregl); let view;
-  try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
+  try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL2）が使えません。別のブラウザか、別の端末で開いてください。' }); }
 
   // いま見せている図。put: 地点を画面の位置に直す関数  ways: 区間の矢印を引く側と離す長さ
   const items = want.items, rods = (put, ways) => items.map((it, i) => (ways[i] == null ? null : Span.shape(it.points.map(put), ways[i])));

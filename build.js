@@ -3,8 +3,20 @@ const fs = require('node:fs');
 const read = (p) => fs.readFileSync(`${__dirname}/${p}`, 'utf8');
 const PARTS = ['pulse', 'intent', 'frame', 'range', 'spread', 'layout', 'span', 'inset', 'base', 'view', 'lead', 'rule', 'app'];
 let html = read('src/index.html');
-for (const [mark, text] of [['VENDOR_CSS', read('vendor/maplibre-gl.css')], ['CSS', read('src/style.css')], ['VENDOR_JS', ['maplibre-gl', 'maplibre-gl-scale-hash', 'maplibre-gl-scale-denominator-control'].map((p) => read(`vendor/${p}.js`)).join('\n;')], ['PARTS', PARTS.map((p) => read(`src/${p}.js`)).join('\n')]]) {
-  if (/<\/(script|style)/i.test(text)) throw new Error(`${mark} に閉じタグがあります`);
+// MapLibre は ES モジュールだけで配られる。中身は変えず、書き出しの一覧を読んで、部品が使う maplibregl という名前につなぐ
+function bridge(text) {
+  const list = text.match(/export\{([^}]*)\};\s*(?:\/\/# sourceMappingURL=.*\s*)?$/);
+  if (!list) throw new Error('maplibre-gl.mjs の書き出しの一覧が読めません');
+  return `${text}\n;globalThis.maplibregl = {${list[1].split(',').map((p) => { const [from, to] = p.trim().split(' as '); return `${to ?? from}: ${from}`; }).join(', ')}};`;
+}
+// ワーカーは、ただのスクリプトとして動かす（理由は src/base.js の serve）。その形では export を書けないので、最後の一つだけ外す
+function plain(text) {
+  const out = text.replace(/export\{\w+ as default\};/, '');
+  if (out === text || /\bimport\.meta\b/.test(out)) throw new Error('maplibre-gl-worker.mjs の形が変わりました');
+  return `"use strict";\n${out}`;
+}
+for (const [mark, text] of [['VENDOR_CSS', read('vendor/maplibre-gl.css')], ['CSS', read('src/style.css')], ['VENDOR_WORKER', plain(read('vendor/maplibre-gl-worker.mjs'))], ['VENDOR_MAP', bridge(read('vendor/maplibre-gl.mjs'))], ['VENDOR_JS', ['maplibre-gl-scale-hash', 'maplibre-gl-scale-denominator-control'].map((p) => read(`vendor/${p}.js`)).join('\n;')], ['PARTS', PARTS.map((p) => read(`src/${p}.js`)).join('\n')]]) {
+  if (/<\/(script|style)|<!--/i.test(text)) throw new Error(`${mark} に閉じタグがあります`);
   html = html.replace(`/*${mark}*/`, () => text.replace(/^\/\/# sourceMappingURL=.*$/gm, ''));
 }
 fs.mkdirSync(`${__dirname}/dist`, { recursive: true });
