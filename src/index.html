@@ -3,7 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>if (screen.width < 640 && location.hash) document.querySelector('meta[name=viewport]').content = 'width=640'; /* 小さな画面でも全件を載せるため、紙面を縮めて見せる。文字は指で広げて読む */</script>
+<script>
+/* 小さな画面でも全件を載せるため、紙面を縮めて見せる。文字は指で広げて読む。
+   横向きは高さが足りないので、題名と注記を図の右に置き、図の全体を一画面に収める */
+if (Math.min(screen.width, screen.height) < 640 && location.hash) {
+  const side = innerWidth > innerHeight, width = side ? Math.round(Math.max(1180, Math.min(1500, 540 * innerWidth / innerHeight))) : 640;
+  document.querySelector('meta[name=viewport]').content = `width=${width}`; document.documentElement.classList.toggle('side', side);
+}
+</script>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data: blob:; connect-src https: data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'">
 <title>hikidashi — 引き出し線の図</title>

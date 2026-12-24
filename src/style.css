@@ -23,6 +23,15 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 #words { flex: 1 1 300px; }
 #note { font-weight: 600; }
 #source { color: #333; }
+/* 小さな画面の横向き: 左に図、右に題名と注記 */
+.side #figure { display: grid; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: auto auto 1fr; align-content: start; gap: 12px 16px; min-height: 0; padding: 10px 12px; }
+.side #field { grid-area: 1 / 1 / 4 / 2; align-self: start; height: calc(100dvh - 20px); }
+.side header { grid-area: 1 / 2; display: block; }
+.side h1 { font-size: 20px; }
+.side #asof { font-size: 16px; margin-top: 4px; }
+.side footer { grid-area: 2 / 2; display: block; font-size: 13px; }
+.side #rule { margin-bottom: 10px; }
+.side #tail { grid-area: 3 / 2; align-self: start; }
 /* ここから下は、資料に写す範囲の外 */
 #tail { border-top: 1px dashed #aaa; padding-top: 5px; font-size: 12px; color: #666; }
 #tail.warn { font-size: 13px; color: #8a5200; }

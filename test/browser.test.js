@@ -18,8 +18,8 @@ before(async () => { if (!skip) chrome = await chromium.launch({ executablePath:
 after(() => chrome?.close());
 
 // sheet, height: 配信元の振る舞い。(z, x, y, 何回目) から HTTP の番号を返す
-async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT } = {}) {
-  const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] } }), seen = {};
+async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null } = {}) {
+  const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] }, ...(phone && { screen: phone, isMobile: true, hasTouch: true }) }), seen = {};
   await page.route('**/*', (route) => {
     const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: HTML });
     const n = seen[url] = (seen[url] ?? 0) + 1, [z, x, y] = url.replace(/\.\w+$/, '').split('/').slice(-3).map(Number), high = url.includes('mapterhorn'), status = (high ? height : sheet)(z, x, y, n);
@@ -101,4 +101,11 @@ test('密集して大きく動かした印には、本当の位置の点と線�
   const r = await p.evaluate(() => { const g = [...document.querySelectorAll('#lead > g')], c = [...g[2].children], boxes = core.plan.boxes.map((b, i) => ({ ...b })); return core.want.items.flatMap((it) => it.points).map((q, i) => { const m = core.frame.toScreen(q), at = g[1].children[i].getCTM(), o = g[1].getCTM(); return { moved: Math.hypot(at.e - o.e - m.x, at.f - o.f - m.y), shown: c[i].style.display !== 'none', off: Math.hypot(+c[i].getAttribute('cx') - m.x, +c[i].getAttribute('cy') - m.y), covered: boxes.some((b) => m.x > b.x && m.x < b.x + b.w && m.y > b.y && m.y < b.y + b.h) }; }); });
   a.ok(r.some((v) => v.moved > 15 && v.shown)); for (const v of r) { if (v.shown) { a.ok(v.off < 0.1); a.ok(!v.covered); } }
   a.match(await note(p), /小さな点が、本当の位置/); await p.close();
+});
+test('スマートフォンの横向きでは、題名から出典までが一画面に入り、縦向きでは図の余りを詰める', opts, async () => {
+  const wide = await open(HEAD + ROWS, { size: [724, 331], phone: { width: 393, height: 852 } });
+  const r = await wide.evaluate(() => { const of = (id) => document.getElementById(id).getBoundingClientRect(); return { h: innerHeight, page: document.documentElement.scrollHeight, bottoms: ['field', 'source', 'tail'].map((id) => of(id).bottom), left: of('title').left > of('field').right, ratio: core.frame.size.w / core.frame.size.h }; });
+  a.ok(r.page <= r.h + 1); a.ok(r.bottoms.every((v) => v <= r.h)); a.ok(r.left); a.ok(r.ratio < 2.2); a.ok(await drift(wide) < 1.5); await wide.close();
+  const tall = await open(HEAD + ROWS, { size: [393, 672], phone: { width: 393, height: 852 } });
+  const f = await tall.evaluate(() => ({ ...core.frame.size, map: document.getElementById('map').clientHeight, missing: core.plan.missing.length })); a.ok(f.h <= 1.15 * f.w); a.equal(f.h, f.map); a.equal(f.missing, 0); a.ok(await drift(tall) < 1.5); await tall.close();
 });

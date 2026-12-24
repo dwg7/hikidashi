@@ -15,7 +15,7 @@ const ROADS = { '(国)': '一般国道', '(主)': '主要地方道', '(一)': '�
 const spread = (items, place, least) => Spread.apart(items.map((it) => ({ marks: it.points.map(place), group: it.group, off: it.off })), least);
 
 // 縮尺を大きいほうから試し、図の中心も少しずらして、文字がすべて入る最も良い配置を選ぶ
-async function compose(want, sizes, size, fixed, tight, least) {
+async function compose(want, sizes, size, fixed, { tight, close }, least) {
   const base = Range.base(want.items), all = Range.marks(want.items);
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
@@ -24,7 +24,7 @@ async function compose(want, sizes, size, fixed, tight, least) {
     const { at, dots } = spread(want.items, frame.toScreen, least), on = want.items.flatMap((it, i) => (it.group <= group ? [i] : []));
     // 大きく離した印の本当の位置も、枠で隠さない
     const avoid = on.flatMap((i) => dots[i].flatMap((dot, j) => { const q = frame.toScreen(want.items[i].points[j]); return dot ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; }));
-    return Layout.solve(on.map((i) => ({ marks: at[i], ...sizes[i], group: want.items[i].group, off: want.items[i].off })), size, { fixed, tight, avoid, ...options });
+    return Layout.solve(on.map((i) => ({ marks: at[i], ...sizes[i], group: want.items[i].group, off: want.items[i].off })), size, { fixed, tight, close, avoid, ...options });
   }
   let win = null;
   for (let step = 0; step < 2; step++) {
@@ -88,21 +88,32 @@ async function start() {
   watch();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
-  $('field').style.flex = `0 0 ${$('field').offsetHeight}px`;
-  const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
-  const size = { w: $('map').clientWidth, h: $('map').clientHeight };
+  const tall = (h) => { $('field').style.flex = `0 0 ${h}px`; $('field').style.height = `${h}px`; };
+  tall($('field').offsetHeight);
+  let size = { w: $('map').clientWidth, h: $('map').clientHeight }; const full = size.h;
   const many = want.items.filter((it) => it.group === 0).length > 20; let tight, lead, fixed, frame, plan;
   want.items = Range.cast(want.items, size);
+  // 縦長の画面に横長の範囲を描くと、下半分が余る。縮尺が変わらない範囲で、図の高さを詰める
+  const trim = (h) => { tall($('field').offsetHeight - size.h + h); size = { w: size.w, h }; };
+  if (size.h > size.w && !many) {
+    const at = Range.start(want.items, size), ys = at ? Range.marks(want.items).map((p) => at.toScreen(p).y) : [0], h = Math.round(Math.max(...ys) - Math.min(...ys) + 0.6 * size.w);
+    if (at && h < full && Range.start(want.items, { w: size.w, h })?.scale === at.scale) trim(h);
+  }
   // 文字の大きさは初めの組の件数で決める。直しを重ねて行が増えても、変わらない
   // 幅 15cm で貼ると約 6 ポイント。件数が多い図と、そのままでは入りきらない図は約 5 ポイント
-  for (tight of many ? [true] : [false, true]) {
+  // それでも入りきらなければ、線が枠の辺のすぐ横を通ることを許し、置けない件が減るときだけそれを使う
+  let close = false;
+  for ([tight, close] of [[false, false], [true, false], [true, true]].slice(want.items.length > 30 ? 2 : many ? 1 : 0)) { // 30件を超える図は、待たせないよう初めから許す
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
     fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
-    let crowd; ({ frame, plan, lost: crowd } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
+    const next = await compose(want, lead.sizes, size, fixed, { tight, close }, lead.least), crowd = next.lost;
+    if (!close || !plan || next.plan?.missing.length < plan.missing.length) ({ frame, plan } = next);
     if (crowd && tight) { const names = crowd.map((i) => want.items[i].name); throw Base.fault(`地点が混み合って、印を見分けられません。混んでいる所: ${names.slice(0, 5).join('、')}${names.length > 5 ? `など${names.length}件` : ''}。この辺りだけの図と、残りの図に分けてください。`); }
     if (plan && !plan.missing.length) break;
+    if (size.h !== full) trim(full); // 詰めた高さで入りきらなければ、元の高さでやり直す
   }
+  const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
   const lost = plan.missing.map((i) => want.items[i].name);
   const photo = want.photo && Base.hasPhoto(frame);
   words(lost, photo, Base.credit(frame, photo));

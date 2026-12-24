@@ -139,3 +139,10 @@ test('一か所に固まった印は輪に並べ、本当の位置の点を埋�
   }
   a.ok(Spread.apart(pile(30), 16).lost.length > 0);
 });
+test('線は、ほかの枠の辺のすぐ横を通らない', () => {
+  const size = { w: 860, h: 520 };
+  for (const seed of [3, 5, 11, 17, 29]) {
+    const items = scatter(18, size.w, size.h, seed), { boxes, missing } = Layout.solve(items, size); a.deepEqual(missing, []);
+    boxes.forEach((b, i) => { const m = items[i].marks[0], e = Layout.near(m, b); for (let t = 0; t <= 1; t += 0.01) { const x = m.x + t * (e.x - m.x), y = m.y + t * (e.y - m.y); boxes.forEach((c, j) => a.ok(i === j || !(x > c.x - 4.9 && x < c.x + c.w + 4.9 && y > c.y - 4.9 && y < c.y + c.h + 4.9))); } });
+  }
+});
