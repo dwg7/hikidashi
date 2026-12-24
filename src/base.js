@@ -59,6 +59,15 @@ const Base = (() => {
       return { step: CELL, cols, rows, sum };
     };
   }
+  // 隅の位置図に使う、広い範囲の淡色地図。市の名前と海岸線が読めるズームを、画像の元の大きさのまま敷く。取れなければ null（位置図なしで図は出す）
+  const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', WIDE = 8;
+  async function around(centre, { w, h }) {
+    const n = 2 ** WIDE, r = centre.lat * Math.PI / 180, left = (centre.lon + 180) / 360 * n - w / 512, top = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n - h / 512, jobs = [];
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+    for (let x = Math.floor(left); x < left + w / 256; x++) for (let y = Math.floor(top); y < top + h / 256; y++) jobs.push(tile(PALE.replace('{z}', WIDE).replace('{x}', x).replace('{y}', y)).then((im) => { if (!im) throw fault(NONE); g.drawImage(im, Math.round((x - left) * 256), Math.round((y - top) * 256)); }));
+    try { await Promise.all(jobs); } catch { return null; }
+    return { image: c.toDataURL(), w, h, metres: 2 * Math.PI * 6378137 * Math.cos(r) / (256 * n) };
+  }
   // 一枚も描けていなければ止める。白地に印だけの図を見せない
   const check = () => { if (!drawn) throw fault(NONE); };
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
@@ -77,7 +86,7 @@ const Base = (() => {
   const height = () => ({ type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' });
   const SHADE = { id: 'shade', type: 'hillshade', source: 'shade', paint: { 'hillshade-exaggeration': 0, 'hillshade-shadow-color': '#4a5560', 'hillshade-accent-color': '#4a5560', 'hillshade-highlight-color': '#ffffff' } };
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
-  const credit = (frame, photo) => (!photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
+  const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();

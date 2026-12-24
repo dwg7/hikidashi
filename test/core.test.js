@@ -146,3 +146,23 @@ test('線は、ほかの枠の辺のすぐ横を通らない', () => {
     boxes.forEach((b, i) => { const m = items[i].marks[0], e = Layout.near(m, b); for (let t = 0; t <= 1; t += 0.01) { const x = m.x + t * (e.x - m.x), y = m.y + t * (e.y - m.y); boxes.forEach((c, j) => a.ok(i === j || !(x > c.x - 4.9 && x < c.x + c.w + 4.9 && y > c.y - 4.9 && y < c.y + c.h + 4.9))); } });
   }
 });
+
+const Span = require('../src/span.js'), Inset = require('../src/inset.js');
+test('区間: 図の上で8mm以上離れていれば両矢印。枠もほかの線も、矢印を隠さない', () => {
+  const size = { w: 1200, h: 800 }, ends = [{ x: 200, y: 400 }, { x: 700, y: 300 }];
+  a.equal(Span.long([{ x: 0, y: 0 }, { x: 65, y: 0 }], size), true); a.equal(Span.long([{ x: 0, y: 0 }, { x: 62, y: 0 }], size), false);
+  const items = [{ ends, marks: ends, group: 0 }, ...[[300, 420], [450, 390], [600, 360], [460, 300]].map(([x, y]) => ({ ends: null, marks: [{ x, y }], group: 0 }))];
+  const spans = Span.pick(items, size, 28), s = spans[0]; a.ok(s.way < 0 || s.way > 0); a.deepEqual(Span.shape(ends, s.way).beam, s.beam);
+  const boxes = Layout.solve(items.map((it, i) => ({ marks: spans[i] ? [spans[i].mid] : it.marks, posts: spans[i]?.posts, beam: spans[i]?.beam, w: 130, h: 50, group: 0 })), size);
+  a.equal(boxes.missing.length, 0);
+  for (const [i, b] of boxes.boxes.entries()) for (const [p, q] of Span.lines(s)) { a.equal(Layout.through(p, q, b, 5), false); if (i) a.equal(Layout.cross(items[i].marks[0], Layout.near(items[i].marks[0], b), p, q), false); }
+});
+test('区間: 後から足した件で、前からある矢印は動かない', () => {
+  const ends = [{ x: 200, y: 400 }, { x: 700, y: 400 }], one = { ends, marks: ends, group: 0 }, was = Span.pick([one], { w: 1200, h: 800 }, 28)[0];
+  const add = [-1, 1].map((k) => ({ ends: null, marks: [{ x: 450, y: 400 + 28 * k }], group: 1 })); a.deepEqual(Span.pick([one, ...add], { w: 1200, h: 800 }, 28)[0], was);
+});
+test('位置図: 1/5万より小さい縮尺には付けない。印と区間を隠さない隅に置き、なければ置かない', () => {
+  const size = { w: 1200, h: 800 }, { w, h } = Inset.box(size); a.equal(Inset.wanted(50000), true); a.equal(Inset.wanted(100000), false);
+  a.deepEqual(Inset.corner(size, [], [], []), { x: 1200 - w - 10, y: 10, w, h }); a.equal(Inset.corner(size, [{ x: 1100, y: 60 }], [], []).x, 10);
+  a.equal(Inset.corner(size, [], [[{ x: 0, y: 100 }, { x: 1200, y: 100 }], [{ x: 0, y: 700 }, { x: 1200, y: 700 }]], []), null);
+});

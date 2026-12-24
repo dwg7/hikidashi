@@ -17,7 +17,8 @@ const Layout = (() => {
   // ink: { step, cols, rows, sum } 下敷きの大事さの積算表。sum[(行)*(cols+1)+(列)]
   const inkOf = (ink, r) => { if (!ink) return 0; const c = (v, n) => Math.max(0, Math.min(n, Math.round(v / ink.step))), w = ink.cols + 1; const x0 = c(r.x, ink.cols), x1 = c(r.x + r.w, ink.cols), y0 = c(r.y, ink.rows), y1 = c(r.y + r.h, ink.rows); return ink.sum[y1 * w + x1] - ink.sum[y0 * w + x1] - ink.sum[y1 * w + x0] + ink.sum[y0 * w + x0]; };
 
-  // items: [{ marks: [{x,y}], w, h, group }]  frame: { w, h }  fixed: [{x,y,w,h}]  upright: 立体用。枠を印の真上に立てる
+  // items: [{ marks: [{x,y}], w, h, group, posts, beam }] posts と beam は区間の件だけ: 両端の線と両矢印。枠でもほかの線でも隠さない
+  //  frame: { w, h }  fixed: [{x,y,w,h}]  upright: 立体用。枠を印の真上に立てる
   // avoid: [{x,y,w,h}] 枠では隠さないが、線は通ってよい小さな物
   // tight: 件数が多く文字を小さくした図。間を詰める  quick: 混んでいても詰め直さない（縮尺や中心の見当を付けるとき）
   // close: 線が枠の辺のすぐ横を通ってもよい。そうしないと入りきらないとき
@@ -28,7 +29,8 @@ const Layout = (() => {
     const diag = Math.hypot(frame.w, frame.h), group = (i) => items[i].group ?? 0, s = items.map(() => null), tried = items.map(() => 0);
     const gone = items.map(() => false);
     const all = items.flatMap((it, i) => it.marks.map((m) => ({ ...m, i }))), last = Math.max(0, ...items.map((_, i) => group(i)));
-    let marks = [];
+    const bars = items.flatMap((it, i) => [...(it.posts ?? []).map(([a, b]) => ({ a, b, i, post: true })), ...(it.beam ? [{ a: it.beam[0], b: it.beam[1], i }] : [])]);
+    let marks = [], rods = [];
 
     // その枠を、ほかの枠と関係なく置けるか。置けるなら線と点数を付ける
     function option(i, x, y) {
@@ -37,6 +39,8 @@ const Layout = (() => {
       if (fixed.some((f) => hit(r, f, GAP)) || avoid.some((f) => hit(r, f)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
       const lines = it.marks.map((m) => [m, near(m, r)]);
       if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
+      // 自分の矢印には線を付けるが、端の線は横切らない
+      if (rods.some(({ a, b, i: j, post }) => through(a, b, r, GAP) || ((j !== i || post) && lines.some(([c, d]) => cross(c, d, a, b))))) return null;
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
       // 枠と線をすべて囲む範囲。離れた二つを早く見分けるため
@@ -100,7 +104,7 @@ const Layout = (() => {
       memo = {}; tried.fill(0);
       // 外した件(off)の場所は、次に足す件へ明け渡す
       items.forEach((it, i) => { gone[i] = Boolean(it.off) && group(i) < g; if (gone[i]) s[i] = null; });
-      marks = all.filter((m) => group(m.i) <= g && !gone[m.i]);
+      marks = all.filter((m) => group(m.i) <= g && !gone[m.i]); rods = bars.filter((m) => group(m.i) <= g && !gone[m.i]);
       const now = items.map((_, i) => i).filter((i) => group(i) === g).sort((a, b) => items[a].marks[0].x - items[b].marks[0].x || items[a].marks[0].y - items[b].marks[0].y || a - b);
       if (keep && g === 0) for (const i of now) if (keep[i]) s[i] = option(i, Math.min(frame.w - GAP - items[i].w, Math.max(GAP, keep[i].x)), Math.min(frame.h - GAP - items[i].h, Math.max(GAP, keep[i].y))); // 図の外に出る枠は、縁まで寄せるだけにする
       // 新しい印を隠してしまう前の枠だけは、置き直す
@@ -120,6 +124,6 @@ const Layout = (() => {
     }
     return { boxes: s.map((p) => p && p.r), missing: s.flatMap((p, i) => (p ? [] : [i])), score: total() };
   }
-  return { solve, near, hit, cross };
+  return { solve, near, hit, cross, through, toLine, inkOf };
 })();
 if (typeof module !== 'undefined') module.exports = Layout;

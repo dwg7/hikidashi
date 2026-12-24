@@ -121,3 +121,13 @@ test('画面の描き直しが止まる裏の窓でも図ができ、待つ間�
   a.equal(await p.evaluate(() => told), 'visible図を作っています'); a.equal(await p.evaluate(() => getComputedStyle(document.getElementById('wait')).visibility), 'hidden');
   a.ok(await p.evaluate(() => performance.now()) < 8000); a.ok(await drift(p) < 1.5); await p.close();
 });
+
+test('区間は両矢印で描き、1/5万以上の図には位置図を付ける。立体から戻っても同じ図になる', opts, async () => {
+  const near = '甲町@37.4235,136.9930~37.4275,137.0060:通行止め/乙町@37.4241,136.9999:孤立約30人/', p = await open(HEAD + near + '以上'), svg = (q) => q.evaluate(() => document.getElementById('lead').innerHTML), first = await svg(p);
+  a.equal(await p.evaluate(() => document.querySelectorAll('#lead polygon').length), 4); a.equal(await p.evaluate(() => document.querySelectorAll('#inset image').length), 1); a.match(await note(p), /両矢印は区間の両端/); a.match(await p.textContent('#source'), /淡色地図/);
+  await p.evaluate(async () => { await core.raise(0.1); await core.settle(0.1); }); a.equal(await svg(p), first);
+  // 足しても、前からある枠と矢印は動かない
+  const more = await open(HEAD + near + '追加/丙町@37.4265,136.9960:通行止め/以上'); a.deepEqual(await more.evaluate(() => [core.plan.boxes.slice(0, 2), core.plan.ways[0]]), await p.evaluate(() => [core.plan.boxes, core.plan.ways[0]]));
+  const plain = await open(HEAD + near + '以上', { sheet: (z) => (z === 8 ? 503 : 200) }); a.equal(await said(plain), ''); a.equal(await plain.evaluate(() => document.querySelectorAll('#inset').length), 0);
+  const wide = await open(HEAD + ROWS); a.equal(await wide.evaluate(() => document.querySelectorAll('#inset').length), 0); await Promise.all([p, more, plain, wide].map((v) => v.close()));
+});
