@@ -23,6 +23,7 @@ const Layout = (() => {
   function solve(items, frame, { fixed = [], ink = null, upright = false, tight = false, quick = false, keep = null } = {}) {
     const { GAP, STEP, CLEAR, THIN } = tight ? TIGHT : LOOSE;
     const diag = Math.hypot(frame.w, frame.h), group = (i) => items[i].group ?? 0, s = items.map(() => null), tried = items.map(() => 0);
+    const gone = items.map(() => false);
     const all = items.flatMap((it, i) => it.marks.map((m) => ({ ...m, i }))), last = Math.max(0, ...items.map((_, i) => group(i)));
     let marks = [];
 
@@ -64,7 +65,7 @@ const Layout = (() => {
     // 乱数の種は決まった値なので、結果はいつも同じ
     function squeeze(g) {
       let seed = 1; const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647, pick = (list) => list[Math.floor(rnd() * list.length)];
-      const ids = items.map((_, i) => i).filter((i) => group(i) <= g && options(i, true).length), free = ids.filter((i) => group(i) === g || !s[i]), STEPS = 60000;
+      const ids = items.map((_, i) => i).filter((i) => group(i) <= g && !gone[i] && options(i, true).length), free = ids.filter((i) => group(i) === g || !s[i]), STEPS = 60000;
       const t = [...s]; for (const i of ids) t[i] ??= options(i, true)[0];
       const against = (i, o, skip = -1) => { let n = 0; for (const j of ids) if (j !== i && j !== skip && clash(o, t[j])) n++; return n; };
       let best = null, fewest = Infinity;
@@ -90,7 +91,10 @@ const Layout = (() => {
       const lost = (v) => ids.filter((i) => !v[i]).length; if (lost(out) < lost(s)) for (const i of ids) s[i] = out[i];
     }
     for (let g = 0; g <= last; g++) {
-      memo = {}; marks = all.filter((m) => group(m.i) <= g); tried.fill(0);
+      memo = {}; tried.fill(0);
+      // 外した件(off)の場所は、次に足す件へ明け渡す
+      items.forEach((it, i) => { gone[i] = Boolean(it.off) && group(i) < g; if (gone[i]) s[i] = null; });
+      marks = all.filter((m) => group(m.i) <= g && !gone[m.i]);
       const now = items.map((_, i) => i).filter((i) => group(i) === g).sort((a, b) => items[a].marks[0].x - items[b].marks[0].x || items[a].marks[0].y - items[b].marks[0].y || a - b);
       if (keep && g === 0) for (const i of now) if (keep[i]) s[i] = option(i, Math.min(frame.w - GAP - items[i].w, Math.max(GAP, keep[i].x)), Math.min(frame.h - GAP - items[i].h, Math.max(GAP, keep[i].y))); // 図の外に出る枠は、縁まで寄せるだけにする
       // 新しい印を隠してしまう前の枠だけは、置き直す
@@ -104,7 +108,7 @@ const Layout = (() => {
         s[i] = pick;
       }
       if (total() > low) s.splice(0, s.length, ...kept); // 終わらなければ、途中でいちばん良かった配置に戻す
-      if (!quick && s.some((p, i) => !p && group(i) <= g)) squeeze(g);
+      if (!quick && s.some((p, i) => !p && !gone[i] && group(i) <= g)) squeeze(g);
       // 仕上げ: どけ合いの後に空いた、もっと良い所へ寄せる
       for (let round = 0; round < 3; round++) for (const i of now) { const was = s[i]; if (was && keep?.[i] && g === 0) continue; s[i] = null; const { pick } = choose(i, !was, g, false); s[i] = pick && (!was || pick.cost < was.cost) ? pick : was; }
     }

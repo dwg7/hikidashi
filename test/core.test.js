@@ -61,3 +61,11 @@ test('40件でも、重ならず、交差しない', () => {
   a.ok(r.missing.length <= 1, `置けない: ${r.missing.length}`);
   r.boxes.forEach((b, i) => { for (let j = i + 1; j < 40; j++) if (b && r.boxes[j]) { a.ok(!Layout.hit(b, r.boxes[j])); a.ok(!Layout.cross(...lines[i], ...lines[j])); } });
 });
+test('文字だけの直し（元の行を外し、直した行を足す）では、ほかの枠が動かない', () => {
+  const size = { w: 1172, h: 706 }, items = Array.from({ length: 18 }, (_, i) => ({ marks: [{ x: 90 + 57 * i, y: 520 - 21 * i + 70 * (i % 3) }], w: 120 + 11 * (i % 5), h: 47, group: 0 }));
+  const before = Layout.solve(items, size).boxes;
+  for (const k of [0, 7, 17]) {
+    const after = Layout.solve([...items.map((it, i) => ({ ...it, off: i === k })), { ...items[k], group: 1 }], size);
+    a.deepEqual(after.missing, [k]); a.deepEqual(after.boxes.slice(0, 18).filter((_, i) => i !== k), before.filter((_, i) => i !== k)); a.deepEqual(after.boxes[18], before[k]);
+  }
+});

@@ -18,7 +18,7 @@ async function compose(want, sizes, size, fixed, tight) {
   const marks = (items) => items.flatMap((it) => it.points), first = want.items.filter((it) => it.group === 0), base = marks(first.length ? first : want.items);
   const least = want.items.some((it) => it.coarse) ? TOWN : 0, inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
-  const solve = (frame, group, options) => Layout.solve(want.items.flatMap((it, i) => (it.group <= group ? [{ marks: it.points.map(frame.toScreen), ...sizes[i], group: it.group }] : [])), size, { fixed, tight, ...options });
+  const solve = (frame, group, options) => Layout.solve(want.items.flatMap((it, i) => (it.group <= group ? [{ marks: it.points.map(frame.toScreen), ...sizes[i], group: it.group, off: it.off }] : [])), size, { fixed, tight, ...options });
   // 印の広がりが、図の幅と高さに占める割合
   const reach = (points, frame) => { const q = points.map(frame.toScreen); return ['x', 'y'].map((k, i) => (Math.max(...q.map((p) => p[k])) - Math.min(...q.map((p) => p[k]))) / ((i ? size.h : size.w) - 60)); };
   let win = null;
