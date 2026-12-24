@@ -4,7 +4,9 @@ const Base = (() => {
   const PHOTO = 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg', SHARP = 14; // 14 以上が空中写真、13 以下は衛星画像
   const DEM = 'https://stars.optgeo.org/mapterhorn-japan-bridge/{z}/{x}/{y}';
   const CELL = 4, MARGIN = 0.16;
-  const url = (z, x, y) => SHEET.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', LIGHT = 1000000; // 1/100万と、それより小さい縮尺は淡色地図。標準地図は等高線と注記が込み合い、文字が読みにくい
+  const pale = (frame) => frame.scale >= LIGHT * 0.999, paper = (frame) => (pale(frame) ? PALE : SHEET);
+  const url = (form, z, x, y) => form.replace('{z}', z).replace('{x}', x).replace('{y}', y);
   // 画像を取る。つながらない、混んでいる、は取り直す。404 は「もともと画像がない範囲」（沖の海など）なので null
   // 測るときと描くときで同じ画像を使うため、取った物を持っておく
   const held = new Map(), WAITS = [400, 1200], PATIENCE = 8000;
@@ -12,7 +14,7 @@ const Base = (() => {
   async function take(address) {
     for (let n = 0; ; n++) {
       try {
-        const res = await fetch(address, { signal: AbortSignal.timeout(PATIENCE) });
+        const stop = new AbortController(), late = setTimeout(() => stop.abort(), PATIENCE), res = await fetch(address, { signal: stop.signal }).finally(() => clearTimeout(late));
         if (res.ok) return await createImageBitmap(await res.blob());
         if (res.status === 404) return null;
       } catch { /* 下で取り直す */ }
@@ -28,7 +30,9 @@ const Base = (() => {
     maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (im) drawn++; else bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
   }
   const served = (address) => address.replace('https://', 'sheet://');
-  const level = (frame) => Math.max(MIN, Math.min(MAX, Math.round(frame.zoom + 1))); // 地理院のズームは 256px が基準
+  // 地理院のズームは 256px が基準。広い画面では、同じ 15cm に貼ると地名が小さくなるので、一つ粗いタイルを大きく敷く
+  const swell = (frame) => Math.max(0, Math.round(Math.log2(frame.size.w / 1200))), within = (z) => Math.max(MIN, Math.min(MAX, Math.round(z)));
+  const level = (frame) => within(frame.zoom + 1 - swell(frame)), fine = (frame) => within(frame.zoom + 1); // fine: 文字のない写真は、細かいまま使う
 
   // 地形図の色から、文字枠で隠したくない度合いを決める。海は 0、国道などの赤い道は最も大きい
   function weight(r, g, b) {
@@ -48,7 +52,7 @@ const Base = (() => {
     const g = c.getContext('2d', { willReadFrequently: true }), k = 2 / CELL;
     g.fillStyle = '#ccc'; g.fillRect(0, 0, c.width, c.height);
     const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = [];
-    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
+    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(paper(frame), z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
     if (!(await Promise.all(jobs)).some(Boolean)) throw fault(NONE);
     const d = g.getImageData(0, 0, c.width, c.height).data, cell = new Float32Array(W * H);
     for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; cell[(y >> 1) * W + (x >> 1)] += weight(d[i], d[i + 1], d[i + 2]) / 4; }
@@ -60,33 +64,47 @@ const Base = (() => {
     };
   }
   // 隅の位置図に使う、広い範囲の淡色地図。市の名前と海岸線が読めるズームを、画像の元の大きさのまま敷く。取れなければ null（位置図なしで図は出す）
-  const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', WIDE = 8;
+  const WIDE = 9; // 8 以下は、出典に海外のデータの出所も要る
   async function around(centre, { w, h }) {
     const n = 2 ** WIDE, r = centre.lat * Math.PI / 180, left = (centre.lon + 180) / 360 * n - w / 512, top = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n - h / 512, jobs = [];
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
-    for (let x = Math.floor(left); x < left + w / 256; x++) for (let y = Math.floor(top); y < top + h / 256; y++) jobs.push(tile(PALE.replace('{z}', WIDE).replace('{x}', x).replace('{y}', y)).then((im) => { if (!im) throw fault(NONE); g.drawImage(im, Math.round((x - left) * 256), Math.round((y - top) * 256)); }));
+    for (let x = Math.floor(left); x < left + w / 256; x++) for (let y = Math.floor(top); y < top + h / 256; y++) jobs.push(tile(url(PALE, WIDE, x, y)).then((im) => { if (!im) throw fault(NONE); g.drawImage(im, Math.round((x - left) * 256), Math.round((y - top) * 256)); }));
     try { await Promise.all(jobs); } catch { return null; }
     return { image: c.toDataURL(), w, h, metres: 2 * Math.PI * 6378137 * Math.cos(r) / (256 * n) };
   }
   // 一枚も描けていなければ止める。白地に印だけの図を見せない
   const check = () => { if (!drawn) throw fault(NONE); };
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
+  const hasPhoto = (frame) => fine(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
+  const real = (frame, photo) => Boolean(photo) && hasPhoto(frame);
   function sheet(frame, photo) {
-    if (!photo) return { type: 'raster', tiles: [served(SHEET)], tileSize: 256, minzoom: MIN, maxzoom: MAX };
-    const z = level(frame), up = z >= SHARP - 2 && z < SHARP ? SHARP - z : 0; // あと少しで空中写真になる縮尺では、細かいタイルを縮めて使う
+    if (!real(frame, photo)) return { type: 'raster', tiles: [served(paper(frame))], tileSize: 256 * 2 ** swell(frame), minzoom: MIN, maxzoom: MAX };
+    const z = fine(frame), up = z >= SHARP - 2 && z < SHARP ? SHARP - z : 0; // あと少しで空中写真になる縮尺では、細かいタイルを縮めて使う
     return { type: 'raster', tiles: [served(PHOTO)], tileSize: 256 / 2 ** up, minzoom: MIN, maxzoom: MAX };
   }
+  // その範囲に敷く画像が揃ったか。torn: 取れない物があった  bare: もともと画像のない所がある
+  async function sound(frame, photo) {
+    const s = sheet(frame, photo), z = Math.max(MIN, Math.min(MAX, Math.round(frame.zoom + Math.log2(512 / s.tileSize)))), n = 2 ** z, px = 2 ** (frame.zoom - z) * 512, { size, centre } = frame, r = centre.lat * Math.PI / 180;
+    const left = (centre.lon + 180) / 360 * n - size.w / 2 / px, top = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n - size.h / 2 / px, jobs = [];
+    for (let x = Math.floor(left); x < left + size.w / px; x++) for (let y = Math.max(0, Math.floor(top)); y < Math.min(n, top + size.h / px); y++) jobs.push(tile(url(real(frame, photo) ? PHOTO : paper(frame), z, x, y)).then((im) => (im ? '' : 'bare'), () => 'torn'));
+    const got = await Promise.all(jobs); return { torn: got.includes('torn'), bare: got.includes('bare') };
+  }
+  const SHEET_LAYER = { id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } };
+  // 縮小できる限り
+  const floor = (frame) => Math.min(4, frame.zoom) - 0.5;
   const style = (frame, photo) => ({
     version: 8,
     sources: { sheet: sheet(frame, photo) },
-    layers: [{ id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } }],
+    layers: [SHEET_LAYER],
     sky: { 'sky-color': '#a9c6da', 'horizon-color': '#eef3f6', 'fog-color': '#eef3f6', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 },
   });
   // 立体にだけ使う物。平らな図は、標高の配信元が止まっていても出せる
   const height = () => ({ type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' });
   const SHADE = { id: 'shade', type: 'hillshade', source: 'shade', paint: { 'hillshade-exaggeration': 0, 'hillshade-shadow-color': '#4a5560', 'hillshade-accent-color': '#4a5560', 'hillshade-highlight-color': '#ffffff' } };
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
-  const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
-  const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  // 地理院タイル一覧(https://maps.gsi.go.jp/development/ichiran.html)の備考にある、ズーム 5 から 8 の標準地図と淡色地図に添える文
+  const SMALL = '。The bathymetric contours are derived from those contained within the GEBCO Digital Atlas, published by the BODC on behalf of IOC and IHO (2003) (https://www.gebco.net) 海上保安庁許可第292502号（水路業務法第25条に基づく類似刊行物）。Shoreline data is derived from: United States. National Imagery and Mapping Agency. "Vector Map Level 0 (VMAP0)." Bethesda, MD: Denver, CO: The Agency; USGS Information Services, 1997.';
+  const LIST = 'https://maps.gsi.go.jp/development/ichiran.html';
+  const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !real(frame, photo) ? `国土地理院 地理院タイル（${pale(frame) ? '淡色' : '標準'}地図${level(frame) <= 8 ? SMALL : ''}）` : fine(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
+  return { real, floor, sheet, sound, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, LIST, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();

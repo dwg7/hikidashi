@@ -27,6 +27,7 @@ async function open(hash, { sheet = () => 200, height = () => 200, size = [1200,
   });
   await page.goto('https://hikidashi.test/' + hash); await settled(page); return Object.assign(page, { seen });
 }
+const LINKS = require('./links.js');
 const settled = (page) => page.waitForFunction(() => (window.core && document.querySelector('#map.ready')) || !document.getElementById('page').hidden, null, { timeout: 45000 });
 const said = (page) => page.evaluate(() => (document.getElementById('page').hidden ? '' : document.getElementById('page').innerText));
 const note = (page) => page.evaluate(() => document.getElementById('note').textContent);
@@ -38,7 +39,7 @@ test('窓を広げている間は図を隠し、組み直した後は印と地�
   const p = await open(HEAD + ROWS); a.ok(await drift(p) < 1.5);
   await p.setViewportSize({ width: 1600, height: 900 });
   await p.waitForFunction(() => document.querySelector('#field.stale') && getComputedStyle(document.getElementById('lead')).visibility === 'hidden', null, { polling: 5, timeout: 3000 });
-  await p.waitForFunction(() => window.core?.frame.size.w > 1500 && document.querySelector('#map.ready') && !document.querySelector('#field.stale'), null, { timeout: 45000 });
+  await p.waitForFunction(() => window.core?.frame.size.w > 1200 && document.querySelector('#map.ready') && !document.querySelector('#field.stale'), null, { timeout: 45000 });
   a.ok(await drift(p) < 1.5); a.equal(await p.evaluate(() => core.frame.size.w), await p.evaluate(() => document.getElementById('map').clientWidth)); await p.close();
 });
 test('地形図が一時的に欠けたら取り直し、取れないままなら図を出さない', opts, async () => {
@@ -128,6 +129,74 @@ test('区間は両矢印で描き、1/5万以上の図には位置図を付け�
   await p.evaluate(async () => { await core.raise(0.1); await core.settle(0.1); }); a.equal(await svg(p), first);
   // 足しても、前からある枠と矢印は動かない
   const more = await open(HEAD + near + '追加/丙町@37.4265,136.9960:通行止め/以上'); a.deepEqual(await more.evaluate(() => [core.plan.boxes.slice(0, 2), core.plan.ways[0]]), await p.evaluate(() => [core.plan.boxes, core.plan.ways[0]]));
-  const plain = await open(HEAD + near + '以上', { sheet: (z) => (z === 8 ? 503 : 200) }); a.equal(await said(plain), ''); a.equal(await plain.evaluate(() => document.querySelectorAll('#inset').length), 0);
+  const plain = await open(HEAD + near + '以上', { sheet: (z) => (z === 9 ? 503 : 200) }); a.equal(await said(plain), ''); a.equal(await plain.evaluate(() => document.querySelectorAll('#inset').length), 0);
   const wide = await open(HEAD + ROWS); a.equal(await wide.evaluate(() => document.querySelectorAll('#inset').length), 0); await Promise.all([p, more, plain, wide].map((v) => v.close()));
+});
+
+for (const [where, how] of [['パソコン', {}], ['スマートフォンの縦', { size: [393, 672], phone: { width: 393, height: 852 } }]]) test(`試し用のリンク集が、${where}で書いたとおりになる`, opts, async () => {
+  const same = {}; let last = null;
+  for (const { name, hash, want } of LINKS.flatMap((g) => g.links)) {
+    const p = await open(hash, how), stop = await said(p);
+    if (want.stop) { a.match(stop, want.stop, name); await p.close(); continue; }
+    a.equal(stop, '', name); a.match(await p.textContent('#tail'), /図ができるまで [\d.]+秒/); if (want.note) a.match(await note(p), want.note, name);
+    const got = await p.evaluate(() => ({ scale: core.frame.scale, spans: core.plan.ways.filter(Boolean).length, inset: Boolean(core.plan.inset), lost: core.plan.missing.length, wide: core.frame.size.w, count: core.want.items.filter((i) => !i.off).length, off: core.want.items.map((i) => Boolean(i.off)), boxes: core.plan.boxes }));
+    if (!want.lost) a.equal(got.lost, 0, name); if (want.count) a.equal(got.count, want.count, name); a.equal(got.spans, want.spans ?? 0, name);
+    if ('inset' in want) a.equal(got.inset, want.inset, name); if (want.max) a.ok(got.scale <= want.max, name); if (want.min) a.ok(got.scale >= want.min, name);
+    if (want.line) { a.match(await p.textContent('#plate'), /凡例.*通行止め/); a.ok(got.boxes.every((b) => !b || b.h < 0.04 * got.wide), name); }
+    if (want.same) { same[want.same] ??= got.boxes; a.deepEqual(got.boxes, same[want.same], name); }
+    if (want.keep) { const moved = last.boxes.flatMap((b, i) => (!got.off[i] && JSON.stringify(got.boxes[i]) !== JSON.stringify(b) ? [i + 1] : [])); a.ok(moved.length <= (how.phone ? 2 : 0), `${name}: 動いた枠の行 ${moved}`); }
+    last = got; await p.close();
+  }
+});
+
+test('図を拡大、縮小、移動しても、印は地図に合い、縮尺と件数が見ている範囲に合う。一押しで元の図に戻る', opts, async () => {
+  const p = await open(HEAD + '甲町@37.400,136.930:通行止め:町名まで/乙町@37.450,137.070:孤立約30人/丙町@37.500,137.180:通行止め/以上'), calm = () => p.waitForTimeout(900);
+  const all = () => p.evaluate(() => (document.getElementById('lead').innerHTML + document.getElementById('figure').innerText).replaceAll(' style=""', '')), text = (q) => p.textContent(q), first = await all(), url = p.url();
+  const fits = async () => a.ok(await p.evaluate(() => Math.max(...core.want.items.map((it, i) => { const q = core.view.map.project([it.points[0].lon, it.points[0].lat]), r = core.now.real[i][0]; return Math.hypot(q.x - r.x, q.y - r.y); }))) < 0.5);
+  await p.mouse.move(600, 400); await p.mouse.wheel(0, -200); await calm(); await fits(); a.match(await text('#scale'), /約1\//); a.ok(await p.getAttribute('.maplibregl-ctrl-scale-denominator', 'data-to'));
+  await p.click('.maplibregl-ctrl-scale-denominator'); await calm(); const round = (await text('.maplibregl-ctrl-scale-denominator')).replace('1:', '1/'); a.match(round, /^1\/(1|2|25|5)0*(,0+)*$/); a.ok((await text('#scale')).includes(` ${round}（`) || (await text('#scale')).includes(`　${round}（`));
+  await p.mouse.move(600, 400); await p.mouse.down(); await p.mouse.move(900, 300, { steps: 4 }); await p.mouse.up(); await calm(); await fits();
+  await p.click('#more'); await p.click('#more'); await calm(); await fits(); a.match(await note(p), /全3件のうち、この範囲の\d件/); a.equal(p.url(), url, '住所の中身を書き換えない');
+  await p.click('#home'); await calm(); a.equal(await all(), first); await fits();
+  // 町名までの件は、20万分の1より拡大すると、代表の位置だと出る
+  await p.evaluate(() => core.view.map.jumpTo({ center: [136.930, 37.400], zoom: core.frame.zoom + 1.5 })); await calm(); a.match(await text('#lead'), /町の代表の位置/); a.match(await note(p), /起きた場所そのものではありません/); await p.close();
+});
+
+test('縮小すると、札は1行と凡例に、下敷きと出典は淡色地図に変わり、戻すと元に戻る', opts, async () => {
+  const p = await open(HEAD + ROWS), kinds = () => p.evaluate(() => document.getElementById('plate')?.textContent ?? ''), first = await p.textContent('#lead');
+  a.equal(await kinds(), ''); for (let i = 0; i < 4; i++) await p.evaluate(() => core.rule.step(-1)); await p.waitForTimeout(900);
+  a.match(await kinds(), /^全3件約?1\/[\d,]+\(幅15cmのとき\)凡例通行止め孤立$/); a.match(await p.textContent('#source'), /淡色地図/); a.ok(Object.keys(p.seen).some((u) => u.includes('/pale/'))); a.match(await p.textContent('#lead'), /孤立約30人/); a.equal((await p.textContent('#lead')).match(/通行止め/g).length, 1, '凡例にだけある');
+  await p.evaluate(() => core.home()); a.equal(await p.textContent('#lead'), first); a.match(await p.textContent('#source'), /標準地図/); a.equal(await kinds(), ''); await p.close();
+});
+test('1行の札でも、二つ目からの状況は文字で残る', opts, async () => {
+  const p = await open(HEAD + '甲町@37.000,136.000:孤立8人:通行止め/乙町@38.500,139.500:通行止め:孤立/以上'), text = await p.textContent('#lead'); a.match(await p.textContent('#plate'), /凡例通行止め孤立/); a.match(text, /孤立8人、通行止め/); a.match(text, /乙町孤立/); await p.close();
+});
+test('動かした後に下敷きが取れなければ、枠の中で断る。最初の図に戻すと消える', opts, async () => {
+  const p = await open(HEAD + ROWS, { sheet: (z) => (z >= 9 ? 200 : 503) }), band = () => p.evaluate(() => document.getElementById('busy').hidden ? '' : document.getElementById('busy').textContent), z = await p.evaluate(() => core.view.map.getZoom());
+  a.equal(await band(), ''); await p.evaluate(() => core.view.map.jumpTo({ zoom: 6 })); a.equal(await band(), '図を組んでいます');
+  await p.waitForFunction(() => /使わないで/.test(document.getElementById('busy').textContent), null, { timeout: 20000 }); a.match(await note(p), /取得できていません/);
+  await p.evaluate(() => core.home()); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 10000 }); a.doesNotMatch(await note(p), /取得できていません|白い所/); a.ok(Math.abs(await p.evaluate(() => core.view.map.getZoom()) - z) < 1e-6); await p.close();
+});
+test('下敷きが届くまで、枠の中に、組んでいる途中だと出す', opts, async () => {
+  const p = await open(HEAD + ROWS); await p.route('**/std/**', async (r) => { await new Promise((d) => setTimeout(d, 1500)); r.fallback(); });
+  await p.evaluate(() => core.rule.step(1)); await p.waitForTimeout(1000); a.equal(await p.isVisible('#busy'), true); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 });
+  a.equal(await p.evaluate(() => core.view.map.areTilesLoaded()), true); await p.close();
+});
+test('町名までの件がある図は、1/5万より大きくならず、理由が出る', opts, async () => {
+  const p = await open(HEAD + ROWS.replace('通行止め/', '通行止め:町名まで/')); for (let i = 0; i < 8; i++) await p.evaluate(() => core.rule.step(1)); a.match(await p.textContent('#scale'), /1\/50,000/); a.equal(await p.isDisabled('#more'), true); a.match(await p.textContent('#limit'), /町名までの件があるため/); await p.close();
+  const q = await open(HEAD + ROWS); for (let i = 0; i < 8; i++) await q.evaluate(() => core.rule.step(1)); a.ok(await q.evaluate(() => core.now.frame.scale) < 20000); await q.close();
+});
+test('動かした図の枠の中に、件数と縮尺が残る。区間が枠で切れたら「続く」と書く', opts, async () => {
+  const p = await open(HEAD + '道@42.9000,143.1000~42.9400,143.2000:通行止め/甲町@42.9600,143.1200:孤立/以上'); a.equal(await p.evaluate(() => document.querySelectorAll('#plate').length), 0); a.doesNotMatch(await p.textContent('#lead'), /続く/);
+  await p.evaluate(() => core.view.map.jumpTo({ center: [143.15, 42.92], zoom: core.view.map.getZoom() + 3 })); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 });
+  a.match(await p.textContent('#plate'), /全2件のうち1件約1\//); a.equal((await p.textContent('#lead')).match(/続く/g).length, 2); a.match(await note(p), /「続く」と書いた所/);
+  await p.evaluate(() => core.home()); a.equal(await p.evaluate(() => document.querySelectorAll('#plate').length), 0); await p.close();
+});
+test('縮小して印が混み合ったら、枠の中で断る', opts, async () => {
+  const p = await open(HEAD + Array.from({ length: 25 }, (_, i) => `町${i}@${(42.9 + 0.01 * (i % 5)).toFixed(3)},${(143.1 + 0.01 * Math.floor(i / 5)).toFixed(3)}:通行止め`).join('/') + '/以上'); await p.evaluate(() => core.view.map.jumpTo({ zoom: 6 }));
+  await p.waitForFunction(() => /混み合って/.test(document.getElementById('busy').textContent), null, { timeout: 15000 }); await p.close();
+});
+test('写真のない縮尺で開いても、拡大すれば写真になり、断りも変わる', opts, async () => {
+  const p = await open(HEAD + '写真/' + ROWS.replace('37.500,137.180', '43.500,142.180')); a.match(await note(p), /使える写真がない/); await p.evaluate(() => core.view.map.jumpTo({ center: [136.93, 37.4], zoom: 12 })); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 });
+  a.match(await note(p), /撮影時期/); a.ok(Object.keys(p.seen).some((u) => u.includes('seamlessphoto'))); await p.close();
 });

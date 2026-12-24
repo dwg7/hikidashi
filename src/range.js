@@ -2,6 +2,9 @@
 const Range = (() => {
   const shape = typeof require === 'function' ? require('./frame.js') : Frame;
   const TOWN = 200000; // 町名までしかわからない件があれば、これより大きい縮尺にしない
+  const LINE = 500000; // これと、これより小さい縮尺では、札を1行にする
+  const style = (scale) => (scale >= LINE * 0.999 ? 'line' : scale < TOWN * 0.999 ? 'town' : 'full');
+  const NEAR = 50000; // 町名までしかわからない件がある図は、担当者が動かしても、これより大きく見せない。町の代表の位置が、起きた場所に見えてしまう
   const EDGE = 30;
   const marks = (items) => items.flatMap((it) => it.points);
   // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
@@ -23,6 +26,6 @@ const Range = (() => {
     for (const it of items) if (it.off) { kept.add(it); if (start(items.filter((v) => kept.has(v)), size)?.scale !== goal) kept.delete(it); }
     return items.filter((it) => kept.has(it));
   }
-  return { start, cast, base, marks, EDGE };
+  return { style, start, cast, base, marks, EDGE, TOWN, NEAR };
 })();
 if (typeof module !== 'undefined') module.exports = Range;
