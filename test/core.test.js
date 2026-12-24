@@ -1,0 +1,63 @@
+const test = require('node:test'), a = require('node:assert/strict');
+const Intent = require('../src/intent.js'), Layout = require('../src/layout.js'), Frame = require('../src/frame.js');
+const HEAD = '#沿岸の通行止め/令和6年1月3日15時現在/石川県第9報/';
+const RAW = HEAD + '真浦町@37.468,137.098:通行止め2箇所:孤立8人:重要/里山海道@37.29,136.9~37.23,136.92:通行止め';
+
+test('意図を読む', () => {
+  const r = Intent.parse(RAW); a.equal(r.problem, undefined); a.equal(r.title, '沿岸の通行止め'); a.equal(r.items.length, 2);
+  a.deepEqual(r.items[0].states.map((s) => [s.kind, s.text]), [['通行止め', '通行止め2箇所'], ['孤立', '孤立8人']]); a.equal(r.items[0].key, true); a.equal(r.items[1].points.length, 2);
+});
+test('エンコードの有無・二重・全角で同じ', () => {
+  const want = Intent.parse(RAW);
+  for (const v of [encodeURI(RAW), '#' + encodeURIComponent(RAW.slice(1)), '#' + encodeURI(encodeURI(RAW.slice(1))), RAW.replace(/@/g, '＠').replace(/:/g, '：').replace(/~/g, '〜')]) a.deepEqual(Intent.parse(v), want, v);
+});
+test('読めないものは理由を付けて止める', () => {
+  const p = (s) => Intent.parse(s).problem;
+  a.match(p('#題/甲@43,144:孤立'), /三つ/); a.match(p('#題/きのう/県/甲@43,144:孤立'), /日付/); a.match(p(HEAD), /一つも/);
+  a.match(p(HEAD + '甲@144,43:孤立'), /範囲の外/); a.match(p(HEAD + '甲@43,144'), /状況/); a.match(p(HEAD + '甲@43:孤立'), /読み取れません/);
+  a.match(p(HEAD + '甲@43,144:孤立/'.repeat(51)), /51 件/); a.ok(Intent.parse('https://x/').empty);
+});
+test('図全体の頼みと、件に付ける言葉を読む', () => {
+  const r = Intent.parse(HEAD + '訓練(くんれん)/写真/甲@43,144:通行止め:外す/乙@43,144:孤立:町名まで/追加/丙港@43,144:岸壁使用不可');
+  a.equal(r.problem, undefined); a.equal(r.stamp, '訓練(くんれん)'); a.equal(r.photo, true); a.equal(r.items[0].off, true); a.equal(r.items[1].coarse, true); a.deepEqual(r.items.map((i) => i.group), [0, 0, 1]); a.equal(r.items[2].states[0].kind, 'その他');
+  a.match(Intent.parse(HEAD + '洪水マップ/甲@43,144:孤立').problem, /洪水マップ/); a.match(Intent.parse(HEAD + '甲@43,144:孤立:外す').problem, /一つも/);
+});
+test('町名までの件があれば、狭い範囲でも小縮尺のまま', () => {
+  const pts = [{ lat: 37.4718, lon: 137.0913 }, { lat: 37.4833, lon: 137.1072 }], size = { w: 1200, h: 700 };
+  a.ok(Frame.fit(pts, size).scale < 200000); a.equal(Frame.fit(pts, size, 0, 200000).scale, 200000);
+});
+test('縮尺はきりのよい値で、印がすべて入る', () => {
+  const pts = [{ lat: 37.3, lon: 136.7 }, { lat: 37.52, lon: 137.3 }], size = { w: 1200, h: 700 }, f = Frame.fit(pts, size);
+  a.ok(Frame.SCALES.includes(f.scale));
+  for (const p of pts) { const s = f.toScreen(p); a.ok(s.x > 0 && s.x < 1200 && s.y > 0 && s.y < 700); }
+  const c = f.toScreen(f.centre); a.ok(Math.abs(c.x - 600) < 1e-6 && Math.abs(c.y - 350) < 1e-6);
+});
+// 印を決まった並びで散らし、決まりが守られるかを見る
+const scatter = (n, w, h, seed) => { let s = seed; const r = () => (s = (s * 16807) % 2147483647) / 2147483647; const out = []; for (let k = 0; out.length < n && k < 5000; k++) { const m = { x: w * (0.2 + 0.6 * r()), y: h * (0.25 + 0.5 * r()) }; if (out.every((o) => Math.hypot(o.marks[0].x - m.x, o.marks[0].y - m.y) > 24)) out.push({ marks: [m], w: 130 + 40 * r(), h: 48 }); } return out; };
+test('配置: 重ならない、交差しない、同じ入力なら同じ', () => {
+  const size = { w: 1200, h: 700 }, fixed = [{ x: 0, y: 640, w: 220, h: 60 }];
+  for (const seed of [3, 11, 29]) {
+    const items = scatter(14, 1200, 700, seed), r = Layout.solve(items, size, { fixed });
+    a.deepEqual(r.missing, []); a.deepEqual(Layout.solve(items, size, { fixed }), r);
+    const lines = r.boxes.map((b, i) => [items[i].marks[0], Layout.near(items[i].marks[0], b)]);
+    r.boxes.forEach((b, i) => { a.ok(!Layout.hit(b, fixed[0])); items.forEach((it) => a.ok(!Layout.hit(b, { ...it.marks[0], w: 0, h: 0 }))); for (let j = i + 1; j < 14; j++) { a.ok(!Layout.hit(b, r.boxes[j])); a.ok(!Layout.cross(...lines[i], ...lines[j])); } });
+  }
+});
+test('入りきらない分は、黙って省かず知らせる', () => {
+  const r = Layout.solve(scatter(40, 400, 300, 7), { w: 400, h: 300 }); a.ok(r.missing.length > 0); a.equal(r.missing.length, r.boxes.filter((b) => !b).length);
+});
+test('立体用は、枠が印の上に立つ', () => {
+  const items = scatter(10, 1200, 700, 5), r = Layout.solve(items, { w: 1200, h: 700 }, { upright: true }); a.deepEqual(r.missing, []);
+  a.ok(r.boxes.filter((b, i) => b.y + b.h < items[i].marks[0].y).length >= 8);
+});
+test('足した件は、前からある吹き出しを動かさない', () => {
+  const size = { w: 1200, h: 700 }, items = scatter(14, 1200, 700, 11), before = Layout.solve(items, size).boxes;
+  const spot = { marks: [{ x: 60, y: 60 }], w: 150, h: 48, group: 1 };
+  a.deepEqual(Layout.solve([...items, spot], size).boxes.slice(0, 14), before);
+});
+test('40件でも、重ならず、交差しない', () => {
+  const size = { w: 1172, h: 773 }, items = scatter(40, 1172, 773, 13).map((it) => ({ ...it, w: it.w * 0.85, h: 40 })), r = Layout.solve(items, size, { tight: true });
+  const lines = r.boxes.map((b, i) => b && [items[i].marks[0], Layout.near(items[i].marks[0], b)]);
+  a.ok(r.missing.length <= 1, `置けない: ${r.missing.length}`);
+  r.boxes.forEach((b, i) => { for (let j = i + 1; j < 40; j++) if (b && r.boxes[j]) { a.ok(!Layout.hit(b, r.boxes[j])); a.ok(!Layout.cross(...lines[i], ...lines[j])); } });
+});
