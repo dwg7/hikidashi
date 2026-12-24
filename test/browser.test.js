@@ -213,3 +213,7 @@ test('動かした図を立体にすると、枠の中の縮尺を消し、範�
   await p.evaluate(() => core.settle(0.1)); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 }); a.match(await p.textContent('#plate'), /1\//);
   bad = true; await p.evaluate(() => { core.view.map.jumpTo({ zoom: 11.7, center: [137.1, 37.46] }); return core.raise(0.1); }); await p.waitForFunction(() => /使わないで/.test(document.getElementById('busy').textContent), null, { timeout: 30000 }); a.equal(await p.isVisible('#busy'), true); a.equal(await p.evaluate(() => core.k), 1); await p.close();
 });
+test('動かして印が四角書きに重なったら、枠の中で断る', opts, async () => {
+  const p = await open(HEAD + ROWS), z = await p.evaluate(() => { const m = core.view.map, s = core.now.spots[1][0]; m.panBy([s.x - 60, s.y - 30], { animate: false }); return 1; }); a.equal(z, 1);
+  await p.waitForFunction(() => /四角書きに重なって/.test(document.getElementById('busy').textContent), null, { timeout: 15000 }); await p.evaluate(() => core.home()); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 }); await p.close();
+});

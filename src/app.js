@@ -211,9 +211,9 @@ async function start() {
 
   // 担当者が図を動かす。動いている間は枠を印に付けたまま運び、止まったら、その範囲だけで置き直す
   let rest = 0, trip = 0, loose = false; // loose: 動かした後、まだ置き直していない
-  const busy = (text = '') => { $('busy').hidden = !text; $('busy').textContent = text; }, WAIT = '図を組んでいます', HOLED = '地図の一部を取得できません。この図は使わないでください', CROWD = '印が混み合って見分けられません。拡大してください', BARE = '文字を置けない件が多くあります。拡大するか、図を動かしてください';
+  const busy = (text = '') => { $('busy').hidden = !text; $('busy').textContent = text; }, WAIT = '図を組んでいます', HOLED = '地図の一部を取得できません。この図は使わないでください', CROWD = '印が混み合って見分けられません。拡大してください', OVER = '印が左上の四角書きに重なっています。図を少し動かしてください', BARE = '文字を置けない件が多くあります。拡大するか、図を動かしてください';
   // 組み終わった図に残す断り。なければ空
-  const verdict = () => { if (ground.torn) return HOLED; if (now === first) return ''; const n = now.seen.filter(Boolean).length; return now.crowd || now.clash ? CROWD : now.lost.length > 2 && now.lost.length > 0.2 * n ? BARE : ''; };
+  const verdict = () => { if (ground.torn) return HOLED; if (now === first) return ''; const n = now.seen.filter(Boolean).length; return now.crowd || now.clash ? CROWD : clear(now).some((p) => stamps.some((r) => p.x > r.x - 10 && p.x < r.x + r.w + 10 && p.y > r.y - 10 && p.y < r.y + r.h + 10)) ? OVER : now.lost.length > 2 && now.lost.length > 0.2 * n ? BARE : ''; };
   // 下敷きが揃い、描き終わったのを確かめてから、途中だという断りを消す。取れなければ、断りを出したままにする
   async function verify(me) {
     busy(WAIT); const got = await Base.sound(now.frame, photo); if (me !== trip) return;
