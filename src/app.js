@@ -152,6 +152,7 @@ async function start() {
   const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
   lead.dress(Range.style(frame.scale)); const legendOf = (mode, live) => (mode === 'line' ? kindsOf(live) : []); lead.plate(null, legendOf(Range.style(frame.scale), shown), { corner: plan.corner });
   const photo = want.photo, stamps = fixed; // stamps: 四角書き
+  if (!globalThis.maplibregl) throw Object.assign(new Error('maplibregl'), { say: 'このブラウザは古く、地図の部品が動きません。ブラウザを新しくするか、別のブラウザで開いてください。' });
   Base.serve(maplibregl); let view;
   try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL2）が使えません。別のブラウザか、別の端末で開いてください。' }); }
 
