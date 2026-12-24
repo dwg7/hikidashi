@@ -150,10 +150,10 @@ flowchart LR
 
 ## 6. 直すとき
 
-`src/` を直し、`node --test` を通し、`node build.js` で `dist/index.html` を作り、`docs/index.html` に写します。`docs/index.html` を手で直してはいけません。
+`src/` を直し、`node --test` を通し、`node build.js` で `dist/index.html` を作り、最上位の `index.html` に写します。最上位の `index.html` を手で直してはいけません。
 
 ```
-node --test && node build.js && cp dist/index.html docs/index.html
+node --test && node build.js && cp dist/index.html index.html
 ```
 
 部品は ES モジュールではありません。`build.js` の `PARTS` の順につないで、一つの `<script>` に入れます。部品を足すときは `PARTS` にも足します。
