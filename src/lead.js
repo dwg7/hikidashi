@@ -52,25 +52,28 @@ const Lead = (() => {
       for (const p of parts) { const { w, h, out } = p.write(mode); p.w = w; p.h = h; p.box.replaceChildren(...out); if (mode === 'town' && p.town) p.marks[0].prepend(p.halo); else p.halo.remove(); }
     }
     dress('full');
-    let foot = font * 0.6; const room = svg.clientWidth;
+    let foot = font * 0.6, stamped = 0; const room = svg.clientWidth;
     // 左上の四角書き。置いた場所を返す
     function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
       const h = Math.ceil(f * 1.6), r = { x: m, y: m + nth * (h + m), w: Math.ceil(pen.measureText(text).width + f), h };
-      foot = Math.max(foot, r.y + h + m);
+      foot = Math.max(foot, r.y + h + m); stamped = Math.max(stamped, r.x + r.w + m);
       svg.prepend(make('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: '#fff', stroke: '#b3261e', 'stroke-width': f * 0.12 }), make('text', { x: r.x + f / 2, y: r.y + f * 1.16, 'font-size': f, 'font-weight': 700, fill: '#b3261e' }, text));
       return r;
     }
-    // 枠の中の添え書き。図の枠だけを写しても、意味が残るようにする。四角書きの下に置き、置いた場所を返す
+    // 枠の中の添え書き。図の枠だけを写しても、意味が残るようにする。置いた場所を返す
     // said: 件数と縮尺  kinds: 1行の札の印の意味(凡例)
-    function plate(said, kinds = []) {
+    // where: { points: 避ける点 } なら、四角書きの下から順に、点のない隅を探す。どこもふさがっていれば、いちばん点の少ない隅に置き、clash に点の数を入れる。{ corner } なら、前と同じ隅
+    function plate(said, kinds = [], { points = [], corner = null } = {}) {
       svg.querySelector('#plate')?.remove(); if (!said && !kinds.length) return null;
       const f = font * 1.05, m = font * 0.6, gap = f * 0.6, g = make('svg', { id: 'plate', overflow: 'visible' }), limit = room ? room - 2 * m : Infinity; let x = gap, y = f * 1.35, w = 0, rows = 0; pen.font = `700 ${f}px ${family}`;
       const long = (t) => pen.measureText(t).width, turn = () => { x = gap; y += f * 1.5; }, put = (t) => { g.append(make('text', { x, y, 'font-size': f, 'font-weight': 700, fill: '#111' }, t)); x += long(t); w = Math.max(w, x + gap); };
       const say = (t) => { if (rows++ && x + long(t) > limit) turn(); put(t); x += f; };
       if (said) { said.forEach(say); if (kinds.length) turn(); }
       if (kinds.length) { rows = 0; put('凡例'); x += f * 0.8; for (const kind of kinds) { if (x + f * 1.3 + long(kind) > limit) turn(); const i = sign(kind, f * 0.4); i.setAttribute('transform', `translate(${x + f * 0.45} ${y - f * 0.36})`); g.append(i); x += f * 1.15; put(kind); x += f * 0.8; } }
-      const at = { x: m, y: foot, w: Math.ceil(w), h: Math.ceil(y + f * 0.5) }; g.setAttribute('x', at.x); g.setAttribute('y', at.y); g.prepend(make('rect', { width: at.w, height: at.h, fill: '#fff', stroke: '#333', 'stroke-width': 1.4 })); svg.insertBefore(g, lines); return at;
+      const bw = Math.ceil(w), bh = Math.ceil(y + f * 0.5), right = room - m - bw, low = svg.clientHeight - m - bh, away = R + 8;
+      const spots = [[m, foot], [right, m], [right, low], [m, low]].map(([x, y], corner) => { const r = { x, y, w: bw, h: bh, corner }; return { ...r, clash: points.filter((p) => p.x > x - away && p.x < x + bw + away && p.y > y - away && p.y < y + bh + away).length + (corner === 1 && x < stamped ? 1000 : 0) }; });
+      const at = corner != null ? spots[corner] : spots.reduce((a, b) => (b.clash < a.clash ? b : a)); g.setAttribute('x', at.x); g.setAttribute('y', at.y); g.prepend(make('rect', { width: at.w, height: at.h, fill: '#fff', stroke: '#333', 'stroke-width': 1.4 })); svg.insertBefore(g, lines); return at;
     }
     // 隅の位置図。赤い枠は、この図の範囲（小さすぎるときは、見える大きさまで広げる）
     function inset(at, { image, metres } = {}, frame, shift) {
@@ -98,13 +101,14 @@ const Lead = (() => {
     // spots: 印の位置（件ごとの配列）  at: 枠の左上（置けなかった件は null）
     // truth: 離す前の印の位置  dots: そこに点を置いて線でつなぐか
     // spans: 区間の形（区間でない件は null）。spots はその矢印の真ん中
-    function draw(spots, at, truth, dots, spans, dim = () => false, cuts = spans.map(() => [])) {
+    function draw(spots, at, truth, dots, spans, dim = () => false, seen = null, cuts = spans.map(() => [])) {
       parts.forEach((p, i) => {
-        const b = at[i], show = b ? '' : 'none'; p.box.style.display = show; p.rod.replaceChildren(...(spans[i] ? [...rodOf(p, spans[i]), ...cuts[i].flatMap((q) => onward(p, q))] : [])); p.marks[0].style.display = spans[i] ? 'none' : ''; p.rod.style.opacity = dim(i, 0) ? 0.35 : 1;
+        const gone = Boolean(seen && !seen[i]); // 範囲の外の件は、印も線も出さない。件数と合わせる
+        const b = gone ? null : at[i], show = b ? '' : 'none'; p.box.style.display = show; p.rod.replaceChildren(...(spans[i] ? [...rodOf(p, spans[i]), ...cuts[i].flatMap((q) => onward(p, q))] : [])); p.rod.style.display = gone ? 'none' : ''; p.marks[0].style.display = spans[i] || gone ? 'none' : ''; p.rod.style.opacity = dim(i, 0) ? 0.35 : 1;
         if (b) p.box.setAttribute('transform', `translate(${b.x.toFixed(1)} ${b.y.toFixed(1)})`);
         spots[i].forEach((s, j) => {
           p.marks[j].setAttribute('transform', `translate(${s.x.toFixed(1)} ${s.y.toFixed(1)})`); p.marks[j].style.opacity = dim(i, j) ? 0.35 : 1;
-          const q = truth[i][j], [tie, dot] = p.ties[j], apart = dots[i][j]; tie.style.display = dot.style.display = apart ? '' : 'none';
+          const q = truth[i][j], [tie, dot] = p.ties[j], apart = dots[i][j] && !gone; tie.style.display = dot.style.display = apart ? '' : 'none';
           if (apart) { dot.setAttribute('cx', q.x); dot.setAttribute('cy', q.y); tie.setAttribute('x1', q.x); tie.setAttribute('y1', q.y); tie.setAttribute('x2', s.x); tie.setAttribute('y2', s.y); }
           const to = b && Layout.near(s, { ...b, w: p.w, h: p.h });
           for (const l of p.legs[j]) { l.style.display = show; if (to) { l.setAttribute('x1', s.x); l.setAttribute('y1', s.y); l.setAttribute('x2', to.x); l.setAttribute('y2', to.y); } }

@@ -200,3 +200,16 @@ test('写真のない縮尺で開いても、拡大すれば写真になり、�
   const p = await open(HEAD + '写真/' + ROWS.replace('37.500,137.180', '43.500,142.180')); a.match(await note(p), /使える写真がない/); await p.evaluate(() => core.view.map.jumpTo({ center: [136.93, 37.4], zoom: 12 })); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 });
   a.match(await note(p), /撮影時期/); a.ok(Object.keys(p.seen).some((u) => u.includes('seamlessphoto'))); await p.close();
 });
+test('添え書きは印のない隅へ移り、文字のない件が多ければ枠の中で断る', opts, async () => {
+  const p = await open(LINKS.flatMap((g) => g.links).find((l) => l.name.startsWith('18件')).hash, { size: [1366, 768] }), go = async (lat, lon, scale) => { await p.evaluate(([lat, lon, scale]) => core.view.map.jumpTo({ center: [lon, lat], zoom: core.view.map.getZoom() - Math.log2(scale / core.now.frame.scale) }), [lat, lon, scale]); await p.waitForFunction(() => document.getElementById('busy').textContent !== '図を組んでいます', null, { timeout: 20000 }); };
+  const seen = () => p.evaluate(() => { const o = document.getElementById('lead').getBoundingClientRect(), r = document.querySelector('#plate').getBoundingClientRect(), g = { x: r.x - o.x, y: r.y - o.y, w: r.width, h: r.height }, z = core.lead.sizes, S = core.now.spots.filter((_, i) => core.now.seen[i]).map((s) => s[0]); return { marks: S.filter((s) => s.x > g.x - 8 && s.x < g.x + g.w + 8 && s.y > g.y - 8 && s.y < g.y + g.h + 8).length, boxes: core.now.boxes.filter((b, i) => b && b.x < g.x + g.w && b.x + z[i].w > g.x && b.y < g.y + g.h && b.y + z[i].h > g.y).length, n: S.length, lost: core.now.lost.length, band: document.getElementById('busy').textContent }; });
+  for (const at of [[37.3, 137.4, 500000], [37.43, 137.15, 100000], [37.38, 137.0, 200000], [37.5, 136.9, 200000], [37.45, 137.1, 300000]]) { await go(...at); const s = await seen(); a.equal(s.boxes, 0, at.join()); if (!s.band) { a.equal(s.marks, 0, at.join()); a.ok(s.lost <= Math.max(2, 0.2 * s.n), at.join()); } }
+  await p.close();
+});
+test('動かした図を立体にすると、枠の中の縮尺を消し、範囲の外の印を出さず、欠けの断りを残す', opts, async () => {
+  let bad = false; const p = await open(HEAD + ROWS, { sheet: (z, x, y) => (bad && (x + y) % 2 ? 503 : 200) }); await p.evaluate(() => core.view.map.jumpTo({ center: [136.95, 37.41], zoom: core.view.map.getZoom() + 1.5 })); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 });
+  a.match(await p.textContent('#plate'), /全3件のうち1件/); await p.evaluate(() => core.raise(0.1)); a.doesNotMatch(await p.textContent('#plate'), /1\//); a.match(await p.textContent('#plate'), /全3件のうち1件立体表示/);
+  a.equal(await p.evaluate(() => [...document.querySelectorAll('#lead > g:nth-of-type(2) > g')].filter((g) => g.style.display !== 'none').length), 1);
+  await p.evaluate(() => core.settle(0.1)); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 }); a.match(await p.textContent('#plate'), /1\//);
+  bad = true; await p.evaluate(() => { core.view.map.jumpTo({ zoom: 11.7, center: [137.1, 37.46] }); return core.raise(0.1); }); await p.waitForFunction(() => /使わないで/.test(document.getElementById('busy').textContent), null, { timeout: 30000 }); a.equal(await p.isVisible('#busy'), true); a.equal(await p.evaluate(() => core.k), 1); await p.close();
+});
