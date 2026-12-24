@@ -89,6 +89,7 @@ lead.js は、枠と線の端を求めるために layout.js の関数を一つ�
 ## 作る、試す
 
 作りの考え方と、直し方、部品の使い回し方は [エンジニアリングガイド](ENGINEERING.md) にあります。
+使っている技術と、コードの組み立てを順に追うには [メカニックスガイド](MECHANICS.md) を読んでください。
 
     node build.js     # dist/index.html（1 ファイル）
     node --test
