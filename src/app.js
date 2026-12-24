@@ -11,6 +11,9 @@ function page(heading, ...lines) {
 
 const ROADS = { '(国)': '一般国道', '(主)': '主要地方道', '(一)': '一般都道府県道', '(市)': '市道', '(町)': '町道', '(村)': '村道' };
 
+// 画面に一度ゆずる。setTimeout は、裏にある窓では一回に1秒かかるので使わない
+const breathe = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); done(); }; c.port2.postMessage(0); });
+
 // 件ごとの印の画面上の位置。重なる印は離す
 const spread = (items, place, least) => Spread.apart(items.map((it) => ({ marks: it.points.map(place), group: it.group, off: it.off })), least);
 
@@ -36,7 +39,7 @@ async function compose(want, sizes, size, fixed, { tight, close }, least) {
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
       if (!spots.every(inside)) continue;
-      await new Promise((r) => setTimeout(r)); // 件数が多いと一回が長い。間に画面を動かす
+      await breathe(); // 件数が多いと一回が長い。間に画面を動かす
       const plan = solve(frame, 0, { ink: ink(x, y), quick: true }); tries.push({ frame, ink: ink(x, y), plan, score: plan.score + (spots.some(under) ? 500 : 0) });
     }
     if (!tries.length) tries.push({ frame: start, ink: ink(0, 0), score: 0 });

@@ -18,8 +18,8 @@ before(async () => { if (!skip) chrome = await chromium.launch({ executablePath:
 after(() => chrome?.close());
 
 // sheet, height: 配信元の振る舞い。(z, x, y, 何回目) から HTTP の番号を返す
-async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null } = {}) {
-  const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] }, ...(phone && { screen: phone, isMobile: true, hasTouch: true }) }), seen = {};
+async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null, before = null } = {}) {
+  const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] }, ...(phone && { screen: phone, isMobile: true, hasTouch: true }) }), seen = {}; if (before) await page.addInitScript(before);
   await page.route('**/*', (route) => {
     const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: HTML });
     const n = seen[url] = (seen[url] ?? 0) + 1, [z, x, y] = url.replace(/\.\w+$/, '').split('/').slice(-3).map(Number), high = url.includes('mapterhorn'), status = (high ? height : sheet)(z, x, y, n);
@@ -112,4 +112,12 @@ test('スマートフォンの横向きでは、題名から出典までが一�
   await tall.setViewportSize({ width: 724, height: 331 });
   await tall.waitForFunction(() => window.core?.frame.size.w > 700 && document.querySelector('#map.ready') && Math.abs(visualViewport.width - innerWidth) < 3, null, { timeout: 45000 });
   await tall.waitForTimeout(500); a.ok(await tall.evaluate(() => Math.abs(visualViewport.width - innerWidth) < 3 && !/maximum-scale=0/.test(document.querySelector('meta[name=viewport]').content))); await tall.close();
+});
+test('画面の描き直しが止まる裏の窓でも図ができ、待つ間は作っていると知らせる', opts, async () => {
+  const p = await open(HEAD + ROWS, { before: () => {
+    window.requestAnimationFrame = () => 0; const slow = window.setTimeout; window.setTimeout = (f, t, ...v) => slow(f, Math.max(1000, t ?? 0), ...v); // 裏の窓の決まりを真似る
+    addEventListener('DOMContentLoaded', () => { window.told = getComputedStyle(document.getElementById('wait')).visibility + document.getElementById('wait').textContent; });
+  } });
+  a.equal(await p.evaluate(() => told), 'visible図を作っています'); a.equal(await p.evaluate(() => getComputedStyle(document.getElementById('wait')).visibility), 'hidden');
+  a.ok(await p.evaluate(() => performance.now()) < 8000); a.ok(await drift(p) < 1.5); await p.close();
 });

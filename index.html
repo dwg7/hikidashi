@@ -30,7 +30,10 @@ h1 { font-size: clamp(17px, 1.9vw, 30px); line-height: 1.3; }
 /* 地形図が出るまで、文字だけの図を見せない */
 #lead { opacity: 0; transition: opacity .3s; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; font-family: inherit; }
 #map.ready ~ #lead { opacity: 1; }
+#wait { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 600; color: #555; }
+#map.ready ~ #wait { visibility: hidden; }
 #field.stale > * { visibility: hidden; }
+#field.stale > #wait { visibility: visible; }
 #solid { position: absolute; right: 12px; bottom: 12px; font: 600 15px/1 inherit; font-family: inherit; padding: 11px 16px; border: 1px solid #333; border-radius: 4px; background: #fff; color: #111; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .3s; }
 #solid.on, #solid:focus-visible { opacity: 1; pointer-events: auto; }
 footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp(12px, 1.1vw, 17px); flex-wrap: wrap; }
@@ -65,7 +68,7 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 <body>
 <div id="figure" hidden>
   <header><h1 id="title"></h1><p id="asof"></p></header>
-  <div id="field"><div id="map"></div><svg id="lead"></svg><button id="solid" type="button">立体で見る</button></div>
+  <div id="field"><div id="map"></div><svg id="lead"></svg><p id="wait" role="status">図を作っています</p><button id="solid" type="button">立体で見る</button></div>
   <footer><div id="rule"><span id="bar"></span><span id="scale"></span></div><div id="words"><p id="note"></p><p id="source"></p></div></footer>
   <p id="tail"></p>
 </div>
@@ -131,7 +134,19 @@ return maplibregl$1;
 }));
 
 </script>
-<script>// 意図: URL の文字を、生成AIと職員が確定した内容として読む。推測も補完もしない。読めなければ理由を返す。
+<script>// 拍: 裏にある窓では、画面の描き直しの合図 (requestAnimationFrame) が止まり、地図の用意が進まない。
+// 合図が来なければ時計で代わりに進める。合図が来ている間は、何も変えない。
+(() => {
+  if (typeof window === 'undefined') return;
+  const ask = window.requestAnimationFrame.bind(window), drop = window.cancelAnimationFrame.bind(window), LATE = 250, open = new Map(); let last = 0;
+  window.requestAnimationFrame = (f) => {
+    const id = ++last, go = (now) => { const p = open.get(id); if (!p) return; open.delete(id); drop(p.frame); clearTimeout(p.timer); f(now); };
+    open.set(id, { frame: ask(go), timer: setTimeout(() => go(performance.now()), LATE) }); return id;
+  };
+  window.cancelAnimationFrame = (id) => { const p = open.get(id); if (p) { open.delete(id); drop(p.frame); clearTimeout(p.timer); } };
+})();
+
+// 意図: URL の文字を、生成AIと職員が確定した内容として読む。推測も補完もしない。読めなければ理由を返す。
 //   #題名/時点/出どころ/地点名@緯度,経度:状況/地点名@…
 //   状況は、種類の言葉で始める（通行止め2箇所、孤立8人）。それ以外の文は、色のない吹き出しに文字のまま出す。
 //   区間は 緯度,経度~緯度,経度。状況の後に付ける言葉: :重要（特に見せたい） :町名まで（詳しい位置は不明） :外す（前の図から外した）
@@ -575,7 +590,7 @@ const View = (() => {
     const map = new maplibregl.Map({ container: box, style, center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: 1, attributionControl: false, interactive: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
     const times = lift(frame.scale); let k = 0, solid = null;
     const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
-    const until = (name, limit) => new Promise((done) => { const t = setTimeout(() => done(false), limit); map.once(name, () => { clearTimeout(t); done(true); }); });
+    const until = (name, limit) => new Promise((done) => { let t; const over = () => (document.hidden ? wait() : done(false)), wait = () => { t = setTimeout(over, limit); }; wait(); map.once(name, () => { clearTimeout(t); done(true); }); }); // 裏にある間は、時間切れにしない
     // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
     async function ready(limit) {
       const done = await until('load', limit), bad = faults.find((f) => f.source === 'sheet' || !f.source);
@@ -689,6 +704,9 @@ function page(heading, ...lines) {
 
 const ROADS = { '(国)': '一般国道', '(主)': '主要地方道', '(一)': '一般都道府県道', '(市)': '市道', '(町)': '町道', '(村)': '村道' };
 
+// 画面に一度ゆずる。setTimeout は、裏にある窓では一回に1秒かかるので使わない
+const breathe = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); done(); }; c.port2.postMessage(0); });
+
 // 件ごとの印の画面上の位置。重なる印は離す
 const spread = (items, place, least) => Spread.apart(items.map((it) => ({ marks: it.points.map(place), group: it.group, off: it.off })), least);
 
@@ -714,7 +732,7 @@ async function compose(want, sizes, size, fixed, { tight, close }, least) {
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
       if (!spots.every(inside)) continue;
-      await new Promise((r) => setTimeout(r)); // 件数が多いと一回が長い。間に画面を動かす
+      await breathe(); // 件数が多いと一回が長い。間に画面を動かす
       const plan = solve(frame, 0, { ink: ink(x, y), quick: true }); tries.push({ frame, ink: ink(x, y), plan, score: plan.score + (spots.some(under) ? 500 : 0) });
     }
     if (!tries.length) tries.push({ frame: start, ink: ink(0, 0), score: 0 });

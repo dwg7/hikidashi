@@ -9,7 +9,7 @@ const View = (() => {
     const map = new maplibregl.Map({ container: box, style, center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: 1, attributionControl: false, interactive: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
     const times = lift(frame.scale); let k = 0, solid = null;
     const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
-    const until = (name, limit) => new Promise((done) => { const t = setTimeout(() => done(false), limit); map.once(name, () => { clearTimeout(t); done(true); }); });
+    const until = (name, limit) => new Promise((done) => { let t; const over = () => (document.hidden ? wait() : done(false)), wait = () => { t = setTimeout(over, limit); }; wait(); map.once(name, () => { clearTimeout(t); done(true); }); }); // 裏にある間は、時間切れにしない
     // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
     async function ready(limit) {
       const done = await until('load', limit), bad = faults.find((f) => f.source === 'sheet' || !f.source);
