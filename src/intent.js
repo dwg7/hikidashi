@@ -4,6 +4,8 @@
 //   区間は 緯度,経度~緯度,経度。状況の後に付ける言葉: :重要（特に見せたい） :町名まで（詳しい位置は不明） :外す（前の図から外した）
 //   図全体の頼みは、出どころの後に @ のない言葉で置く: /訓練 /試験（左上に四角書き） /写真（背景） /追加（この後は、前の図に足した件）
 const Intent = (() => {
+  // 種類の言葉の後ろに打ち消しが続くと、印の意味が逆になる: 「通行止め解除」「孤立なし」
+  const UNDONE = /^(解除|解消)|(通行止め|通行可能|片側通行|孤立)([^(、。]{0,8}|\()(解除|解消|なし|無し)/;
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
   const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
@@ -33,8 +35,10 @@ const Intent = (() => {
       if (!ends || ends.length > 2 || ends.some((p) => p.length !== 2 || p.some(Number.isNaN))) return fail(`地点を読み取れません: ${row}`);
       if (ends.some(([lat, lon]) => lat < JAPAN.south || lat > JAPAN.north || lon < JAPAN.west || lon > JAPAN.east)) return fail(`「${m[1]}」の位置が、日本の範囲の外です。緯度、経度の順に書きます。`);
       const item = { name: m[1].trim(), points: ends.map(([lat, lon]) => ({ lat, lon })), group };
-      const said = states.filter((s) => { if (Object.hasOwn(FLAGS, s)) item[FLAGS[s]] = true; return !Object.hasOwn(FLAGS, s); }).map((s) => ({ kind: KINDS.find((k) => s.startsWith(k)) ?? OTHER, text: s }));
+      const said = states.filter((s) => { if (Object.hasOwn(FLAGS, s)) item[FLAGS[s]] = true; return !Object.hasOwn(FLAGS, s); }).map((s) => ({ kind: KINDS.find((k) => s.replace(/^(全面|全線)(?=通行止め)/, '').startsWith(k)) ?? OTHER, text: s }));
       if (!said.length) return fail(`「${item.name}」の状況が書かれていません。`);
+      const undone = !item.off && said.find((s) => UNDONE.test(s.text));
+      if (undone) return fail(`「${item.name}」の「${undone.text}」は、印の意味が逆になるため描けません。なくなった件は行の末尾に「:外す」を付け、通れるようになった所は「通行可能」と書きます。`);
       items.push({ ...item, states: said });
     }
     if (!items.some((it) => !it.off)) return fail('地点が一つも残っていません。');

@@ -66,6 +66,7 @@ const Layout = (() => {
     function squeeze(g) {
       let seed = 1; const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647, pick = (list) => list[Math.floor(rnd() * list.length)];
       const ids = items.map((_, i) => i).filter((i) => group(i) <= g && !gone[i] && options(i, true).length), free = ids.filter((i) => group(i) === g || !s[i]), STEPS = 60000;
+      if (!free.length) return; // どこにも置けない件だけが残った。詰め直しても変わらない
       const t = [...s]; for (const i of ids) t[i] ??= options(i, true)[0];
       const against = (i, o, skip = -1) => { let n = 0; for (const j of ids) if (j !== i && j !== skip && clash(o, t[j])) n++; return n; };
       let best = null, fewest = Infinity;

@@ -23,6 +23,7 @@ h1 { font-size: clamp(17px, 1.9vw, 30px); line-height: 1.3; }
 /* 地形図が出るまで、文字だけの図を見せない */
 #lead { opacity: 0; transition: opacity .3s; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; font-family: inherit; }
 #map.ready ~ #lead { opacity: 1; }
+#field.stale > * { visibility: hidden; }
 #solid { position: absolute; right: 12px; bottom: 12px; font: 600 15px/1 inherit; font-family: inherit; padding: 11px 16px; border: 1px solid #333; border-radius: 4px; background: #fff; color: #111; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .3s; }
 #solid.on, #solid:focus-visible { opacity: 1; pointer-events: auto; }
 footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp(12px, 1.1vw, 17px); flex-wrap: wrap; }
@@ -110,6 +111,8 @@ return maplibregl$1;
 //   区間は 緯度,経度~緯度,経度。状況の後に付ける言葉: :重要（特に見せたい） :町名まで（詳しい位置は不明） :外す（前の図から外した）
 //   図全体の頼みは、出どころの後に @ のない言葉で置く: /訓練 /試験（左上に四角書き） /写真（背景） /追加（この後は、前の図に足した件）
 const Intent = (() => {
+  // 種類の言葉の後ろに打ち消しが続くと、印の意味が逆になる: 「通行止め解除」「孤立なし」
+  const UNDONE = /^(解除|解消)|(通行止め|通行可能|片側通行|孤立)([^(、。]{0,8}|\()(解除|解消|なし|無し)/;
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
   const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
@@ -139,8 +142,10 @@ const Intent = (() => {
       if (!ends || ends.length > 2 || ends.some((p) => p.length !== 2 || p.some(Number.isNaN))) return fail(`地点を読み取れません: ${row}`);
       if (ends.some(([lat, lon]) => lat < JAPAN.south || lat > JAPAN.north || lon < JAPAN.west || lon > JAPAN.east)) return fail(`「${m[1]}」の位置が、日本の範囲の外です。緯度、経度の順に書きます。`);
       const item = { name: m[1].trim(), points: ends.map(([lat, lon]) => ({ lat, lon })), group };
-      const said = states.filter((s) => { if (Object.hasOwn(FLAGS, s)) item[FLAGS[s]] = true; return !Object.hasOwn(FLAGS, s); }).map((s) => ({ kind: KINDS.find((k) => s.startsWith(k)) ?? OTHER, text: s }));
+      const said = states.filter((s) => { if (Object.hasOwn(FLAGS, s)) item[FLAGS[s]] = true; return !Object.hasOwn(FLAGS, s); }).map((s) => ({ kind: KINDS.find((k) => s.replace(/^(全面|全線)(?=通行止め)/, '').startsWith(k)) ?? OTHER, text: s }));
       if (!said.length) return fail(`「${item.name}」の状況が書かれていません。`);
+      const undone = !item.off && said.find((s) => UNDONE.test(s.text));
+      if (undone) return fail(`「${item.name}」の「${undone.text}」は、印の意味が逆になるため描けません。なくなった件は行の末尾に「:外す」を付け、通れるようになった所は「通行可能」と書きます。`);
       items.push({ ...item, states: said });
     }
     if (!items.some((it) => !it.off)) return fail('地点が一つも残っていません。');
@@ -155,7 +160,7 @@ if (typeof module !== 'undefined') module.exports = Intent;
 // 図の枠: 縮尺と範囲を決める。きりのよい縮尺から、印がすべて入り、文字を置く余地が残る最も大きいものを選ぶ。
 // 縮尺の分母は、図を幅 15cm で資料に貼ったときの値。
 const Frame = (() => {
-  const SCALES = [10000, 25000, 50000, 100000, 150000, 200000, 300000, 500000, 1000000, 2000000, 5000000, 10000000];
+  const SCALES = [10000, 25000, 50000, 100000, 150000, 200000, 300000, 500000, 1000000, 2000000, 5000000, 10000000, 15000000, 20000000];
   const PAPER = 0.15, ROOM = 0.84;
   const R = 6378137, rad = Math.PI / 180;
   const merc = ({ lat, lon }) => ({ x: R * lon * rad, y: R * Math.asinh(Math.tan(lat * rad)) });
@@ -188,6 +193,35 @@ const Frame = (() => {
   return { fit, at, bar, SCALES };
 })();
 if (typeof module !== 'undefined') module.exports = Frame;
+
+// 範囲: どの件に合わせて、縮尺と中心を決めるか。地図も画面の部品も知らない。
+const Range = (() => {
+  const shape = typeof require === 'function' ? require('./frame.js') : Frame;
+  const TOWN = 200000; // 町名までしかわからない件があれば、これより大きい縮尺にしない
+  const EDGE = 30;
+  const marks = (items) => items.flatMap((it) => it.points);
+  // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
+  const base = (items) => { const first = items.filter((it) => it.group === 0); return marks(first.length ? first : items); };
+  function holds(points, frame) {
+    const q = points.map(frame.toScreen), wide = (k) => Math.max(...q.map((p) => p[k])) - Math.min(...q.map((p) => p[k]));
+    return wide('x') <= frame.size.w - 2 * EDGE && wide('y') <= frame.size.h - 2 * EDGE;
+  }
+  // step: 何段小さい縮尺にするか。いちばん小さい縮尺でも収まらなければ null
+  function start(items, size, step = 0) {
+    const least = items.some((it) => it.coarse) ? TOWN : 0, all = marks(items);
+    let frame = shape.fit(base(items), size, step, least);
+    if (!holds(all, frame)) frame = shape.fit(all, size, step, least);
+    return holds(all, frame) ? frame : null;
+  }
+  // 外した件は、並びを保つために場所だけ残す。ただし、残すと縮尺が変わる件（位置の間違いを直した後など）は、残さない
+  function cast(items, size) {
+    const live = items.filter((it) => !it.off), goal = start(live, size)?.scale, kept = new Set(live);
+    for (const it of items) if (it.off) { kept.add(it); if (start(items.filter((v) => kept.has(v)), size)?.scale !== goal) kept.delete(it); }
+    return items.filter((it) => kept.has(it));
+  }
+  return { start, cast, base, marks, EDGE };
+})();
+if (typeof module !== 'undefined') module.exports = Range;
 
 // 引き出し線: 画面上の印と文字枠の大きさから、枠の置き場所を決める。地図も意味も知らない。
 // 決まり（必ず守る）: 枠どうしは重ねない。枠と線で、ほかの印を隠さない。線は交差させず、ほかの枠を横切らない。備品（凡例など）に重ねない。
@@ -257,6 +291,7 @@ const Layout = (() => {
     function squeeze(g) {
       let seed = 1; const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647, pick = (list) => list[Math.floor(rnd() * list.length)];
       const ids = items.map((_, i) => i).filter((i) => group(i) <= g && !gone[i] && options(i, true).length), free = ids.filter((i) => group(i) === g || !s[i]), STEPS = 60000;
+      if (!free.length) return; // どこにも置けない件だけが残った。詰め直しても変わらない
       const t = [...s]; for (const i of ids) t[i] ??= options(i, true)[0];
       const against = (i, o, skip = -1) => { let n = 0; for (const j of ids) if (j !== i && j !== skip && clash(o, t[j])) n++; return n; };
       let best = null, fewest = Infinity;
@@ -316,6 +351,28 @@ const Base = (() => {
   const DEM = 'https://stars.optgeo.org/mapterhorn-japan-bridge/{z}/{x}/{y}';
   const CELL = 4, MARGIN = 0.16;
   const url = (z, x, y) => SHEET.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  // 画像を取る。つながらない、混んでいる、は取り直す。404 は「もともと画像がない範囲」（沖の海など）なので null
+  // 測るときと描くときで同じ画像を使うため、取った物を持っておく
+  const held = new Map(), WAITS = [400, 1200], PATIENCE = 8000;
+  const fault = (say) => Object.assign(new Error(say), { say });
+  async function take(address) {
+    for (let n = 0; ; n++) {
+      try {
+        const res = await fetch(address, { signal: AbortSignal.timeout(PATIENCE) });
+        if (res.ok) return await createImageBitmap(await res.blob());
+        if (res.status === 404) return null;
+      } catch { /* 下で取り直す */ }
+      if (n >= WAITS.length) throw fault('地形図か写真の一部を、配信元から取得できません。欠けた図を見せないように止めています。時間をおいて開き直してください。');
+      await new Promise((r) => setTimeout(r, WAITS[n]));
+    }
+  }
+  const tile = (address) => { if (!held.has(address)) held.set(address, take(address).catch((e) => { held.delete(address); throw e; })); return held.get(address); };
+  // 地図の部品にも、上の取り方で渡す。bare: 画像のない範囲が図に入ったか
+  let bare = false;
+  function serve(maplibre) {
+    maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (!im) bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
+  }
+  const served = (address) => address.replace('https://', 'sheet://');
   const level = (frame) => Math.max(MIN, Math.min(MAX, Math.round(frame.zoom + 1))); // 地理院のズームは 256px が基準
 
   // 地形図の色から、文字枠で隠したくない度合いを決める。海は 0、国道などの赤い道は最も大きい
@@ -325,7 +382,6 @@ const Base = (() => {
     if (r > 200 && g > 190 && g - b > 70) return 5;
     return 0.25 + 1.6 * (1 - Math.min(r, g, b) / 255);
   }
-  const load = (z, x, y) => new Promise((done) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => done(im); im.onerror = () => done(null); im.src = url(z, x, y); });
 
   // 図の範囲より一回り広く測っておき、中心をずらした図にも使う
   async function measure(frame) {
@@ -336,10 +392,9 @@ const Base = (() => {
     const c = document.createElement('canvas'); c.width = W * 2; c.height = H * 2;
     const g = c.getContext('2d', { willReadFrequently: true }), k = 2 / CELL;
     g.fillStyle = '#ccc'; g.fillRect(0, 0, c.width, c.height);
-    const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = []; let got = 0;
-    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(load(z, x, y).then((im) => { if (im) { got++; g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); } }));
+    const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = [];
+    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); }));
     await Promise.all(jobs);
-    if (!got) throw new Error('地形図を取得できません');
     const d = g.getImageData(0, 0, c.width, c.height).data, cell = new Float32Array(W * H);
     for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; cell[(y >> 1) * W + (x >> 1)] += weight(d[i], d[i + 1], d[i + 2]) / 4; }
     // dx, dy: 図の中心をずらした割合。その図の左上から見た積算表を返す
@@ -351,21 +406,23 @@ const Base = (() => {
   }
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
   function sheet(frame, photo) {
-    if (!photo) return { type: 'raster', tiles: [SHEET], tileSize: 256, minzoom: MIN, maxzoom: MAX };
+    if (!photo) return { type: 'raster', tiles: [served(SHEET)], tileSize: 256, minzoom: MIN, maxzoom: MAX };
     const z = level(frame), up = z >= SHARP - 2 && z < SHARP ? SHARP - z : 0; // あと少しで空中写真になる縮尺では、細かいタイルを縮めて使う
-    return { type: 'raster', tiles: [PHOTO], tileSize: 256 / 2 ** up, minzoom: MIN, maxzoom: MAX };
+    return { type: 'raster', tiles: [served(PHOTO)], tileSize: 256 / 2 ** up, minzoom: MIN, maxzoom: MAX };
   }
   const style = (frame, photo) => ({
     version: 8,
-    sources: { sheet: sheet(frame, photo), dem: { type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' }, shade: { type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' } },
-    layers: [{ id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } }, { id: 'shade', type: 'hillshade', source: 'shade', paint: { 'hillshade-exaggeration': 0, 'hillshade-shadow-color': '#4a5560', 'hillshade-accent-color': '#4a5560', 'hillshade-highlight-color': '#ffffff' } }],
-    terrain: { source: 'dem', exaggeration: 0 },
+    sources: { sheet: sheet(frame, photo) },
+    layers: [{ id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } }],
     sky: { 'sky-color': '#a9c6da', 'horizon-color': '#eef3f6', 'fog-color': '#eef3f6', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 },
   });
+  // 立体にだけ使う物。平らな図は、標高の配信元が止まっていても出せる
+  const height = () => ({ type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' });
+  const SHADE = { id: 'shade', type: 'hillshade', source: 'shade', paint: { 'hillshade-exaggeration': 0, 'hillshade-shadow-color': '#4a5560', 'hillshade-accent-color': '#4a5560', 'hillshade-highlight-color': '#ffffff' } };
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
   const credit = (frame, photo) => (!photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { measure, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { measure, serve, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();
 
 // 視点: 真上から見た図（k=0）と立体（k=1）の間を、同じ中心のまま行き来する。文字も意味も知らない。
@@ -374,16 +431,38 @@ const View = (() => {
   // 高さの強調は縮尺だけで決める
   const lift = (scale) => (scale >= 500000 ? 4 : scale >= 150000 ? 3 : scale >= 50000 ? 2 : 1);
 
-  function create(box, frame, style) {
-    const map = new maplibregl.Map({ container: box, style, center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: 1, attributionControl: false, interactive: false, fadeDuration: 0, canvasContextAttributes: { preserveDrawingBuffer: true } });
-    const times = lift(frame.scale); let k = 0;
+  // relief: 立体にするときに足す { height, shade }
+  function create(box, frame, style, relief) {
+    const map = new maplibregl.Map({ container: box, style, center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: 1, attributionControl: false, interactive: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
+    const times = lift(frame.scale); let k = 0, solid = null;
+    const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
+    const until = (name, limit) => new Promise((done) => { const t = setTimeout(() => done(false), limit); map.once(name, () => { clearTimeout(t); done(true); }); });
+    // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
+    async function ready(limit) {
+      const done = await until('load', limit), bad = faults.find((f) => f.source === 'sheet' || !f.source);
+      if (bad) throw bad.error; return done;
+    }
+    // 立体の用意。標高を取れなければ false を返し、図は平らなまま
+    function raise(limit) {
+      return solid ??= (async () => {
+        const from = faults.length;
+        map.addSource('dem', relief.height()); map.addSource('shade', relief.height()); map.addLayer(relief.SHADE); map.setTerrain({ source: 'dem', exaggeration: 0 });
+        const done = await until('idle', limit);
+        if (done && !faults.slice(from).some((f) => (f.source === 'dem' || f.source === 'shade') && f.error?.status !== 404)) return true;
+        map.setTerrain(null); map.removeLayer('shade'); map.removeSource('shade'); map.removeSource('dem'); solid = null; return false;
+      })();
+    }
     // turn: 立体のときの向き（度）。図に戻ると必ず北が上になる
     function pose(next, turn = 0) {
       k = next;
+      if (k > 0 && !map.terrain) map.setTerrain({ source: 'dem', exaggeration: times * k });
       if (map.terrain) map.terrain.exaggeration = times * k;
-      map.setPaintProperty('shade', 'hillshade-exaggeration', 0.3 * k);
+      if (k > 0) map.setPaintProperty('shade', 'hillshade-exaggeration', 0.3 * k);
+      if (k > 0) map.setLayoutProperty('shade', 'visibility', 'visible');
       map.jumpTo({ center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom - BACK * k, pitch: PITCH * k, bearing: turn * k });
     }
+    // 図に戻ったら立体の部品を外し、開いたときと同じ絵にする
+    function rest() { if (map.terrain) map.setTerrain(null); if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none'); }
     const spot = (p) => { if (k === 0) return frame.toScreen(p); const q = map.project([p.lon, p.lat]); return { x: q.x, y: q.y }; };
     // 立体で、印が山の陰に入っているか
     function hidden(p) {
@@ -391,7 +470,7 @@ const View = (() => {
       const s = spot(p), g = map.unproject([s.x, s.y]), m = Math.cos(p.lat * Math.PI / 180) * 111320;
       return Math.hypot((g.lng - p.lon) * m, (g.lat - p.lat) * 111320) > 25 * frame.metres;
     }
-    return { map, times, pose, spot, hidden, get k() { return k; } };
+    return { map, times, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();
@@ -461,23 +540,18 @@ function page(heading, ...lines) {
   $('page').replaceChildren(main); $('page').hidden = false; $('figure').hidden = true;
 }
 
-const TOWN = 200000; // 町名までしかわからない件があれば、これより大きい縮尺にしない
 const ROADS = { '(国)': '一般国道', '(主)': '主要地方道', '(一)': '一般都道府県道', '(市)': '市道', '(町)': '町道', '(村)': '村道' };
 
 // 縮尺を大きいほうから試し、図の中心も少しずらして、文字がすべて入る最も良い配置を選ぶ
 async function compose(want, sizes, size, fixed, tight) {
-  // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
-  const marks = (items) => items.flatMap((it) => it.points), first = want.items.filter((it) => it.group === 0), base = marks(first.length ? first : want.items);
-  const least = want.items.some((it) => it.coarse) ? TOWN : 0, inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
+  const base = Range.base(want.items), all = Range.marks(want.items);
+  const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
   const solve = (frame, group, options) => Layout.solve(want.items.flatMap((it, i) => (it.group <= group ? [{ marks: it.points.map(frame.toScreen), ...sizes[i], group: it.group, off: it.off }] : [])), size, { fixed, tight, ...options });
-  // 印の広がりが、図の幅と高さに占める割合
-  const reach = (points, frame) => { const q = points.map(frame.toScreen); return ['x', 'y'].map((k, i) => (Math.max(...q.map((p) => p[k])) - Math.min(...q.map((p) => p[k]))) / ((i ? size.h : size.w) - 60)); };
   let win = null;
   for (let step = 0; step < 2; step++) {
-    let start = Frame.fit(base, size, step, least);
-    const all = marks(want.items);
-    if (Math.max(...reach(all, start)) > 1) start = Frame.fit(all, size, step, least);
+    const start = Range.start(want.items, size, step);
+    if (!start) throw Base.fault('地点の範囲が広すぎて、まともな縮尺の一枚に収まりません。地域を分けて、別々の図にしてください。');
     const ink = await Base.measure(start), tries = [];
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
@@ -487,7 +561,7 @@ async function compose(want, sizes, size, fixed, tight) {
     const best = tries.reduce((a, b) => (b.score < a.score - 1e-9 ? b : a)); let { frame, ink: seen } = best, plan = solve(frame, 0, { ink: seen });
     if (want.items.some((it) => it.group)) {
       // 足した件が図の外なら、縮尺はそのままで図をずらす。前からある枠も一緒にずらし、並びを保つ
-      const q = all.map(frame.toScreen), slide = (key, len) => { const lo = Math.min(...q.map((p) => p[key])), hi = Math.max(...q.map((p) => p[key])); return Math.round(lo < 30 ? lo - 30 : hi > len - 30 ? hi - len + 30 : 0); };
+      const q = all.map(frame.toScreen), slide = (key, len) => { const lo = Math.min(...q.map((p) => p[key])), hi = Math.max(...q.map((p) => p[key])); return Math.round(lo < Range.EDGE ? lo - Range.EDGE : hi > len - Range.EDGE ? hi - len + Range.EDGE : 0); };
       const dx = slide('x', size.w), dy = slide('y', size.h);
       if (dx || dy) { frame = frame.moved(dx / size.w, dy / size.h); seen = (await Base.measure(frame))(0, 0); }
       const boxes = want.items.flatMap((it) => (it.group ? [] : [plan.boxes.shift()])).map((b) => b && { ...b, x: b.x - dx, y: b.y - dy });
@@ -500,6 +574,17 @@ async function compose(want, sizes, size, fixed, tight) {
   return win;
 }
 
+// 配置は、開いたときの窓の大きさで決めている。窓が変わったら、合わない図を見せずに組み直す
+function watch() {
+  const now = () => [innerWidth, matchMedia('(pointer: fine)').matches ? innerHeight : 0, innerWidth > innerHeight].join(); // 指で使う画面の高さは、住所の欄の出入りでも変わるので見ない
+  const first = now(); let quiet;
+  addEventListener('resize', () => {
+    if (matchMedia('print').matches) return;
+    clearTimeout(quiet); const same = now() === first; $('field').classList.toggle('stale', !same);
+    if (!same) quiet = setTimeout(() => location.reload(), 400);
+  });
+}
+
 async function start() {
   const want = Intent.parse(location.href);
   if (want.empty) return page('届いた文字を、引き出し線の図にします', '生成AIが書いたリンクを開くだけで、地形図の上に図ができます。操作は要りません。');
@@ -510,14 +595,16 @@ async function start() {
   const short = Object.entries(ROADS).filter(([k]) => want.items.some((it) => it.name.includes(k))).map((v) => v.join(' '));
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
   const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
+  watch();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   $('field').style.flex = `0 0 ${$('field').offsetHeight}px`;
   const size = { w: $('map').clientWidth, h: $('map').clientHeight };
   const many = want.items.filter((it) => it.group === 0).length > 20; let tight, lead, fixed, frame, plan;
+  want.items = Range.cast(want.items, size);
   // 文字の大きさは初めの組の件数で決める。直しを重ねて行が増えても、変わらない
   // 幅 15cm で貼ると約 6 ポイント。件数が多い図と、そのままでは入りきらない図は約 5 ポイント
   for (tight of many ? [true] : [false, true]) {
@@ -530,8 +617,9 @@ async function start() {
   const lost = plan.missing.map((i) => want.items[i].name);
   const photo = want.photo && Base.hasPhoto(frame);
   words(lost, photo, Base.credit(frame, photo));
-  const view = View.create('map', frame, Base.style(frame, photo)), bar = Frame.bar(frame.metres, size.w * 0.2);
-  view.map.on('error', (e) => console.warn(e.error?.message));
+  Base.serve(maplibregl); let view;
+  try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
+  const bar = Frame.bar(frame.metres, size.w * 0.2);
 
   const spotsNow = () => want.items.map((it) => it.points.map(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
@@ -562,19 +650,28 @@ async function start() {
     const me = ++run;
     return new Promise((done) => { let t = 0, last = null; const f = (now) => { if (me !== run) return done(false); const dt = last == null ? 0 : Math.min(0.25, (now - last) / 1000); last = now; t = Math.min(seconds, t + dt); step(seconds ? t / seconds : 1); view.pose(k, turn); draw(dt); legend(); if (t >= seconds) return done(true); requestAnimationFrame(f); }; requestAnimationFrame(f); });
   }
-  const settle = (seconds = 2.2) => { const from = k; return animate(seconds * from, (t) => { k = from * (1 - ease(t)); if (t === 1) k = 0; }); };
-  const raise = (seconds = 1.6) => { const from = k; prepare(turn); return animate(seconds * (1 - from), (t) => { k = from + (1 - from) * ease(t); }); };
+  const settle = (seconds = 2.2) => { const from = k; return animate(seconds * from, (t) => { k = from * (1 - ease(t)); if (t === 1) k = 0; }).then((done) => { if (done) view.rest(); return done; }); };
+  // 標高は、立体を初めて開くときに読む
+  const LABEL = $('solid').textContent;
+  async function solid() {
+    $('solid').textContent = '立体を準備しています'; const ok = await view.raise(15000);
+    $('solid').textContent = ok ? LABEL : '標高を取得できず、立体を出せません'; if (!ok) setTimeout(() => { $('solid').textContent = LABEL; }, 5000);
+    return ok;
+  }
+  const raise = async (seconds = 1.6) => { if (!(await solid())) return false; const from = k; prepare(turn); return animate(seconds * (1 - from), (t) => { k = from + (1 - from) * ease(t); }); };
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
 
   lead.draw(want.items.map((it) => it.points.map(frame.toScreen)), plan.boxes); legend();
-  await new Promise((r) => view.map.once('load', r));
+  if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
+  words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');
   // 触れているあいだは立体、手を離すと図に戻る
   let hold = null, rising = false;
   $('field').addEventListener('pointerdown', (e) => { if (e.target === $('solid') || near()) return; hold = e.clientX; clearTimeout(idle); $('field').setPointerCapture(e.pointerId); if (k > 0) run++; });
-  $('field').addEventListener('pointermove', (e) => { if (hold == null) return; const d = e.clientX - hold; hold = e.clientX; turn = Math.max(-180, Math.min(180, turn + d * 0.3)); if (k === 1) animate(0, () => {}); else if (!rising) { rising = true; raise(0.8).then(() => { rising = false; }); } });
-  const release = () => { if (hold == null) return; hold = null; if (k > 0) { prepare(turn); animate(1.2, () => {}); idle = setTimeout(() => settle(), 3000); } };
+  $('field').addEventListener('pointermove', (e) => { if (hold == null) return; const d = e.clientX - hold; hold = e.clientX; turn = Math.max(-180, Math.min(180, turn + d * 0.3)); if (k === 1) animate(0, () => {}); else if (!rising) { rising = true; raise(0.8).then(() => { rising = false; if (hold == null && k > 0) rest(); }); } });
+  const rest = () => { clearTimeout(idle); prepare(turn); animate(1.2, () => {}); idle = setTimeout(() => settle(), 3000); };
+  const release = () => { if (hold == null) return; hold = null; if (k > 0) rest(); };
   $('field').addEventListener('pointerup', release); $('field').addEventListener('pointercancel', release);
   // 指で広げているあいだは、なぞると図の中を動く
   const near = () => (visualViewport?.scale ?? 1) > 1.05; visualViewport?.addEventListener('resize', () => $('field').classList.toggle('near', near()));
@@ -583,7 +680,7 @@ async function start() {
   window.core = { want, frame, plan, view, lead, raise, settle, swing, tour, get k() { return k; } };
 }
 addEventListener('hashchange', () => location.reload());
-start().catch((e) => { console.error(e); page('図を表示できませんでした', '地形図の配信元に接続できないか、このブラウザで立体の表示（WebGL）が使えません。時間をおいて開き直してください。', String(e.message ?? e)); });
+start().catch((e) => { console.error(e); page('図を表示できませんでした', e?.say ?? 'このサイトの中で問題が起きて、図を組めませんでした。リンクと下の文を、作った人に伝えてください。', ...(e?.say ? [] : [String(e?.message ?? e)])); });
 </script>
 </body>
 </html>

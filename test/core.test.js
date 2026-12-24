@@ -1,5 +1,5 @@
 const test = require('node:test'), a = require('node:assert/strict');
-const Intent = require('../src/intent.js'), Layout = require('../src/layout.js'), Frame = require('../src/frame.js');
+const Intent = require('../src/intent.js'), Layout = require('../src/layout.js'), Frame = require('../src/frame.js'), Range = require('../src/range.js');
 const HEAD = '#沿岸の通行止め/令和6年1月3日15時現在/石川県第9報/';
 const RAW = HEAD + '真浦町@37.468,137.098:通行止め2箇所:孤立8人:重要/里山海道@37.29,136.9~37.23,136.92:通行止め';
 
@@ -70,4 +70,27 @@ test('文字だけの直し（元の行を外し、直した行を足す）で�
     const after = Layout.solve([...items.map((it, i) => ({ ...it, off: i === k })), { ...items[k], group: 1 }], size);
     a.deepEqual(after.missing, [k]); a.deepEqual(after.boxes.slice(0, 18).filter((_, i) => i !== k), before.filter((_, i) => i !== k)); a.deepEqual(after.boxes[18], before[k]);
   }
+});
+test('足した件がどこにも置けなくても、止まらずに、置けない件として返す', () => {
+  const size = { w: 900, h: 600 }, first = [{ marks: [{ x: 300, y: 300 }], w: 120, h: 48, group: 0 }, { marks: [{ x: 600, y: 300 }], w: 120, h: 48, group: 0 }];
+  a.deepEqual(Layout.solve([...first, { marks: [{ x: 450, y: 400 }], w: 1500, h: 48, group: 1 }], size).missing, [2]);
+  a.deepEqual(Layout.solve([...first, { marks: [{ x: 60, y: 40 }], w: 120, h: 48, group: 1 }], size, { fixed: [{ x: 10, y: 10, w: 280, h: 60 }] }).missing, [2]);
+});
+test('範囲が収まらなければ縮尺を返さない。日本の端から端までは、広い図なら収まる', () => {
+  const far = [{ name: '北', points: [{ lat: 45.5, lon: 141.9 }], group: 0 }, { name: '南', points: [{ lat: 24.3, lon: 124.2 }], group: 0 }];
+  a.equal(Range.start(far, { w: 1172, h: 460 }), null); a.ok(Range.start(far, { w: 1000, h: 1000 }));
+});
+test('外した件は場所だけ残す。残すと縮尺が変わる件だけ、残さない', () => {
+  const size = { w: 1172, h: 706 }, at = (lat, lon, group = 0, off = false) => ({ points: [{ lat, lon }], group, off });
+  const near = [at(37.40, 136.93), at(37.45, 137.0), at(37.42, 136.97)], one = Range.start(near, size).scale;
+  const plain = [near[0], near[1], { ...near[2], off: true }]; a.deepEqual(Range.cast(plain, size), plain);
+  const slip = [...near, at(39.4, 139.0, 0, true), at(37.41, 136.95, 1)], kept = Range.cast(slip, size);
+  a.equal(kept.length, 4); a.ok(!kept.some((it) => it.off)); a.equal(Range.start(kept, size).scale, one); a.ok(Range.start(slip, size).scale > 10 * one);
+});
+test('印の意味が逆になる言葉は止める', () => {
+  const p = (s) => Intent.parse(HEAD + '甲@43,144:' + s);
+  for (const s of ['通行止め解除', '通行止めは解除', '通行止め(解除)', '通行止め:解除', '孤立解消', '孤立集落なし', '片側通行解除']) a.match(p(s).problem ?? '', /意味が逆/, s);
+  for (const s of ['通行止め(う回路なし)', '通行止め(10時解除予定)', '孤立約30人(けが人なし)', '通行可能(制限なし)', '停電解消', '通行止め']) a.equal(p(s).problem, undefined, s);
+  a.equal(Intent.parse(HEAD + '甲@43,144:通行止め解除:外す/乙@43,144:孤立').problem, undefined);
+  a.equal(p('全面通行止め').items[0].states[0].kind, '通行止め');
 });
