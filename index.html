@@ -33,6 +33,15 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 #words { flex: 1 1 300px; }
 #note { font-weight: 600; }
 #source { color: #333; }
+/* ここから下は、資料に写す範囲の外 */
+#tail { border-top: 1px dashed #aaa; padding-top: 5px; font-size: 12px; color: #666; }
+#tail.warn { font-size: 13px; color: #8a5200; }
+/* 印刷: 開いたときの大きさのまま組み、図全体を紙の幅と高さに合わせて縮める。tan(atan2(長さ, 長さ)) は、長さどうしの割り算 */
+@media print {
+  #tail, #solid { display: none; }
+  html, body { height: 100vh; overflow: hidden; }
+  #figure { width: var(--wide); min-height: 0; transform-origin: 0 0; transform: scale(min(1, tan(atan2(100vw, var(--wide))), tan(atan2(98vh, var(--tall))))); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
 #page { max-width: 42em; margin: 0 auto; padding: 48px 20px; }
 #page p { margin: 14px 0; overflow-wrap: anywhere; }
 </style>
@@ -42,6 +51,7 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
   <header><h1 id="title"></h1><p id="asof"></p></header>
   <div id="field"><div id="map"></div><svg id="lead"></svg><button id="solid" type="button">立体で見る</button></div>
   <footer><div id="rule"><span id="bar"></span><span id="scale"></span></div><div id="words"><p id="note"></p><p id="source"></p></div></footer>
+  <p id="tail"></p>
 </div>
 <div id="page" hidden></div>
 <noscript>この図を見るには JavaScript が必要です。</noscript>
@@ -110,39 +120,62 @@ return maplibregl$1;
 //   状況は、種類の言葉で始める（通行止め2箇所、孤立8人）。それ以外の文は、色のない吹き出しに文字のまま出す。
 //   区間は 緯度,経度~緯度,経度。状況の後に付ける言葉: :重要（特に見せたい） :町名まで（詳しい位置は不明） :外す（前の図から外した）
 //   図全体の頼みは、出どころの後に @ のない言葉で置く: /訓練 /試験（左上に四角書き） /写真（背景） /追加（この後は、前の図に足した件）
+//   いちばん最後に /以上 と置く。リンクが途中で切れていないことの印。/以上18件 と書けば、件数も合わせる（外した件は数えない）
 const Intent = (() => {
   // 種類の言葉の後ろに打ち消しが続くと、印の意味が逆になる: 「通行止め解除」「孤立なし」
-  const UNDONE = /^(解除|解消)|(通行止め|通行可能|片側通行|孤立)([^(、。]{0,8}|\()(解除|解消|なし|無し)/;
+  // 予定や見込みはまだ続いているので通す。「う回路なし」のように、別のことの「なし」も通す
+  const YET = '(?!予定|見込|見通|まで|未|時期|時刻|目標|目途|めど|後|は|の|に向|なし|され(?:て(?:い)?ない|ず)|せず|でき)';
+  const UNDONE = new RegExp(`^(解除|解消)|(通行止め|通行可能|片側通行|孤立)(.*(解除|解消|終了)${YET}|([^(、。]{0,8}|\\()(なし|無し))`);
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
   const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
+  // 状況の区切り。15:30 のような時刻の「:」では分けない
+  const split = (v) => v.split(/:(?!(?<=(?<!\d)\d{1,2}:)\d{2}(?!\d))/).map((x) => x.trim()).filter(Boolean);
+  const digits = (v) => (/\.(\d+)$/.exec(v.trim())?.[1] ?? '').length;
   const FLAGS = { 重要: 'key', 町名まで: 'coarse', 外す: 'off' };
+
+  const END = /^以上(?:(\d+)件)?$/;
+
+  // %E5… を文字に戻す。文の中の「50%」はそのまま残す。文字の途中で切れた %E5 があれば null
+  function decode(text) {
+    let broken = false;
+    for (let i = 0; i < 2; i++) text = text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { broken = true; return run; } });
+    return broken || /%[0-9a-f]$/i.test(text) ? null : text;
+  }
 
   function parse(input) {
     const at = input.indexOf('#');
-    let text = (at >= 0 ? input.slice(at + 1) : '').replace(/&amp;/g, '&');
-    for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(text); i++) { try { text = decodeURIComponent(text); } catch { break; } }
-    text = text.normalize('NFKC').replace(/[〜∼]/g, '~').trim();
+    const raw = (at >= 0 ? input.slice(at + 1) : '').replace(/&amp;/g, '&'), read = decode(raw);
+    if (read == null) return { text: raw, problem: 'リンクの文字が、途中で切れているか壊れています。リンクを作り直してください。' };
+    const text = read.normalize('NFKC').replace(/[〜∼]/g, '~').trim();
     if (!text) return { empty: true };
     const fail = (problem) => ({ text, problem });
     const [title, asof, source, ...rows] = text.split('/').map((v) => v.trim()).filter(Boolean);
     if ([title, asof, source].some((v) => !v || v.includes('@'))) return fail('はじめに、題名、時点、出どころの三つを書きます。');
     if (source === '写真' || source === '追加' || STAMP.test(source)) return fail(`出どころがありません。三つ目が「${source}」になっています。`);
     if (!/\d/.test(asof)) return fail(`時点に日付がありません: ${asof}`);
+    if (/^\d{1,5}$/.test(asof)) return fail(`時点が「${asof}」だけになっています。「/」は区切りの文字なので、日付は「1月3日」のように書きます。`);
     if (!rows.length) return fail('地点が一つも書かれていません。');
-    const items = [], split = (v) => v.split(':').map((x) => x.trim()).filter(Boolean); let group = 0, stamps = [], photo = false;
+    // 終わりの印。前の書き方のリンクにはないので、なくても読み、whole: false で知らせる
+    const end = END.exec(rows.at(-1)), whole = Boolean(end); if (whole) rows.pop();
+    if (rows.some((v) => END.test(v))) return fail('「以上」の後に続きがあります。「以上」は、リンクのいちばん最後に一つだけ置きます。');
+    const items = []; let group = 0, stamps = [], photo = false;
     for (const row of rows) {
       if (!row.includes('@')) {
         if (row === '写真') photo = true; else if (row === '追加') group++; else if (STAMP.test(row)) stamps = [...stamps.filter((v) => v.slice(0, 2) !== row.slice(0, 2)), row].sort((a, b) => b.startsWith('訓練') - a.startsWith('訓練')); // 訓練と試験は並べて出す。片方がもう片方を消さない
-        else return fail(`「${row}」という頼みは、この地図では受けられません。`);
+        else return fail(!whole && row === rows.at(-1) ? `リンクの最後の「${row}」を読み取れません。リンクが途中で切れているかもしれません。` : `「${row}」という頼みは、この地図では受けられません。`);
         continue;
       }
-      const [head, ...states] = split(row), m = /^([^@]+)@([\d.,~\s]+)$/.exec(head);
+      const cut = row.indexOf(':', row.indexOf('@')), head = cut < 0 ? row : row.slice(0, cut), states = cut < 0 ? [] : split(row.slice(cut + 1)), m = /^([^@:]+)@([\d.,~\s]+)$/.exec(head);
       const ends = m?.[2].split('~').map((p) => p.split(',').map((v) => (v.trim() ? Number(v) : NaN)));
       if (!ends || ends.length > 2 || ends.some((p) => p.length !== 2 || p.some(Number.isNaN))) return fail(`地点を読み取れません: ${row}`);
       if (ends.some(([lat, lon]) => lat < JAPAN.south || lat > JAPAN.north || lon < JAPAN.west || lon > JAPAN.east)) return fail(`「${m[1]}」の位置が、日本の範囲の外です。緯度、経度の順に書きます。`);
+      // 桁の足りない位置は、どこを指すかわからない。0.01度は約1km。末尾の 0 を省いた値もあるので、緯度と経度の両方が足りないときだけ止める
+      if (m[2].split('~').some((p) => p.split(',').every((v) => digits(v) < 3))) return fail(`「${m[1].trim()}」の位置が粗すぎます。緯度と経度を、37.400 のように小数3桁以上で書きます。`);
       const item = { name: m[1].trim(), points: ends.map(([lat, lon]) => ({ lat, lon })), group };
       const said = states.filter((s) => { if (Object.hasOwn(FLAGS, s)) item[FLAGS[s]] = true; return !Object.hasOwn(FLAGS, s); }).map((s) => ({ kind: KINDS.find((k) => s.replace(/^(全面|全線)(?=通行止め)/, '').startsWith(k)) ?? OTHER, text: s }));
+      const bare = said.find((s) => /^\d+$/.test(s.text));
+      if (bare) return fail(`「${item.name}」の状況が「${bare.text}」という数字だけになっています。`);
       if (!said.length) return fail(`「${item.name}」の状況が書かれていません。`);
       const undone = !item.off && said.find((s) => UNDONE.test(s.text));
       if (undone) return fail(`「${item.name}」の「${undone.text}」は、印の意味が逆になるため描けません。なくなった件は行の末尾に「:外す」を付け、通れるようになった所は「通行可能」と書きます。`);
@@ -151,7 +184,8 @@ const Intent = (() => {
     if (!items.some((it) => !it.off)) return fail('地点が一つも残っていません。');
     const shown = items.filter((it) => !it.off).length;
     if (shown > MAX) return fail(`地点が ${shown} 件あります。${MAX} 件までに分けてください。`);
-    return { text, title, asof, source, items, stamps, photo };
+    if (end?.[1] && Number(end[1]) !== shown) return fail(`リンクの終わりに「以上${end[1]}件」とありますが、読み取れたのは ${shown} 件です。抜けか重なりがないか確かめてください。`);
+    return { text, whole, title, asof, source, items, stamps, photo };
   }
   return { parse, KINDS };
 })();
@@ -223,6 +257,30 @@ const Range = (() => {
 })();
 if (typeof module !== 'undefined') module.exports = Range;
 
+// 離す: 近すぎて重なる印を、見分けられるだけ離す。地図でいう転位。地図も意味も知らない。
+// 後から足した件（group が大きい件）だけが動き、前からある印は動かない。外した件(off)の場所は、後の件へ明け渡す。
+const Spread = (() => {
+  // items: [{ marks: [{x,y}], group, off }]  least: 印の中心どうしの最小の間隔。返すのは、離した後の marks の配列
+  function apart(items, least) {
+    const all = items.flatMap((it, i) => it.marks.map((m) => ({ x: m.x, y: m.y, i, g: it.group ?? 0, off: it.off })));
+    for (let round = 0; round < 40; round++) {
+      let moved = false;
+      for (let a = 0; a < all.length; a++) for (let b = a + 1; b < all.length; b++) {
+        const p = all[a], q = all[b], dx = q.x - p.x, dy = q.y - p.y;
+        if (p.i === q.i || Math.abs(dx) >= least || Math.abs(dy) >= least || (p.off && p.g < q.g) || (q.off && q.g < p.g)) continue;
+        const d = Math.hypot(dx, dy); if (d >= least - 0.1) continue;
+        // 同じ位置なら左右に並べる。3つ以上が一直線に固まらないよう、番号で少し向きを変える
+        const t = 0.7 * (b - a - 1), ux = d < 0.01 ? Math.cos(t) : dx / d, uy = d < 0.01 ? Math.sin(t) : dy / d, need = least - d, share = p.g === q.g ? 0.5 : p.g < q.g ? 0 : 1;
+        p.x -= ux * need * share; p.y -= uy * need * share; q.x += ux * need * (1 - share); q.y += uy * need * (1 - share); moved = true;
+      }
+      if (!moved) break;
+    }
+    return items.map((_, i) => all.filter((m) => m.i === i).map(({ x, y }) => ({ x, y })));
+  }
+  return { apart };
+})();
+if (typeof module !== 'undefined') module.exports = Spread;
+
 // 引き出し線: 画面上の印と文字枠の大きさから、枠の置き場所を決める。地図も意味も知らない。
 // 決まり（必ず守る）: 枠どうしは重ねない。枠と線で、ほかの印を隠さない。線は交差させず、ほかの枠を横切らない。備品（凡例など）に重ねない。
 // 良さ（小さいほど良い）: 下敷きの大事な所を隠さない。線は短い。
@@ -258,7 +316,7 @@ const Layout = (() => {
       if (x < GAP || y < GAP || x + it.w > frame.w - GAP || y + it.h > frame.h - GAP) return null;
       if (fixed.some((f) => hit(r, f, GAP)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
       const lines = it.marks.map((m) => [m, near(m, r)]);
-      if (lines.some(([a, b]) => marks.some((m) => m.i !== i && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
+      if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
       return { r, lines, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
@@ -368,9 +426,10 @@ const Base = (() => {
   }
   const tile = (address) => { if (!held.has(address)) held.set(address, take(address).catch((e) => { held.delete(address); throw e; })); return held.get(address); };
   // 地図の部品にも、上の取り方で渡す。bare: 画像のない範囲が図に入ったか
-  let bare = false;
+  let bare = false, drawn = 0;
+  const NONE = '図の範囲の画像を、配信元から一枚も取得できません。沖の海だけの範囲か、配信元の都合です。陸の地点を一つ足すか、時間をおいて開き直してください。';
   function serve(maplibre) {
-    maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (!im) bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
+    maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (im) drawn++; else bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
   }
   const served = (address) => address.replace('https://', 'sheet://');
   const level = (frame) => Math.max(MIN, Math.min(MAX, Math.round(frame.zoom + 1))); // 地理院のズームは 256px が基準
@@ -393,8 +452,8 @@ const Base = (() => {
     const g = c.getContext('2d', { willReadFrequently: true }), k = 2 / CELL;
     g.fillStyle = '#ccc'; g.fillRect(0, 0, c.width, c.height);
     const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = [];
-    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); }));
-    await Promise.all(jobs);
+    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
+    if (!(await Promise.all(jobs)).some(Boolean)) throw fault(NONE);
     const d = g.getImageData(0, 0, c.width, c.height).data, cell = new Float32Array(W * H);
     for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; cell[(y >> 1) * W + (x >> 1)] += weight(d[i], d[i + 1], d[i + 2]) / 4; }
     // dx, dy: 図の中心をずらした割合。その図の左上から見た積算表を返す
@@ -404,6 +463,8 @@ const Base = (() => {
       return { step: CELL, cols, rows, sum };
     };
   }
+  // 一枚も描けていなければ止める。白地に印だけの図を見せない
+  const check = () => { if (!drawn) throw fault(NONE); };
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
   function sheet(frame, photo) {
     if (!photo) return { type: 'raster', tiles: [served(SHEET)], tileSize: 256, minzoom: MIN, maxzoom: MAX };
@@ -422,7 +483,7 @@ const Base = (() => {
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
   const credit = (frame, photo) => (!photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { measure, serve, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();
 
 // 視点: 真上から見た図（k=0）と立体（k=1）の間を、同じ中心のまま行き来する。文字も意味も知らない。
@@ -470,7 +531,9 @@ const View = (() => {
       const s = spot(p), g = map.unproject([s.x, s.y]), m = Math.cos(p.lat * Math.PI / 180) * 111320;
       return Math.hypot((g.lng - p.lon) * m, (g.lat - p.lat) * 111320) > 25 * frame.metres;
     }
-    return { map, times, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
+    // 立体のあいだ、地図が描かれるたびに呼ぶ。標高は後から届くので、印はそのつど合わせる
+    const follow = (f) => map.on('render', () => { if (k > 0) f(); });
+    return { map, times, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();
@@ -512,6 +575,7 @@ const Lead = (() => {
       svg.append(make('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: '#fff', stroke: '#b3261e', 'stroke-width': f * 0.12 }), make('text', { x: r.x + f / 2, y: r.y + f * 1.16, 'font-size': f, 'font-weight': 700, fill: '#b3261e' }, text));
       return r;
     }
+    // least（下で返す）: 二つの印を見分けられる、中心どうしの間隔
     // spots: 印の位置（件ごとの配列）  at: 枠の左上（置けなかった件は null）
     function draw(spots, at, dim = () => false) {
       parts.forEach((p, i) => {
@@ -524,7 +588,7 @@ const Lead = (() => {
         });
       });
     }
-    return { sizes: parts.map(({ w, h }) => ({ w, h })), draw, stamp };
+    return { sizes: parts.map(({ w, h }) => ({ w, h })), draw, stamp, least: R * 1.8 };
   }
   return { create };
 })();
@@ -532,7 +596,7 @@ const Lead = (() => {
 // つなぐ: 意図 → 縮尺 → 配置 → 資料に貼る図を出す。触れているあいだは立体で見せ、離すと図に戻る。
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), text == null ? {} : { textContent: text }, props);
-const EXAMPLE = '#国道249号沿岸(輪島市から珠洲市)の通行止めと孤立集落/令和6年1月3日15時00分現在/石川県「令和6年能登半島地震による被害等の状況について(第9報)」。印の位置は試験用の仮の値/試験(位置は仮の値)/国道249号稲舟町@37.3965,136.9273:通行止め:町名まで/国道249号大野町@37.3992,136.9418:通行止め:町名まで/国道249号白米町@37.4241,136.9999:通行止め:町名まで/国道249号名舟町@37.4308,137.0158:通行止め:町名まで/国道249号町野町大川@37.4488,137.0599:通行止め:町名まで/国道249号曽々木@37.4569,137.0762:通行止め:町名まで/曽々木地区@37.453,137.074:孤立人数確認中:町名まで/国道249号真浦町@37.4718,137.0913:通行止め2箇所:町名まで/真浦町@37.4657,137.0971:孤立残留8人救出中:町名まで/国道249号仁江町@37.4833,137.1072:通行止め:町名まで/国道249号大谷町@37.496,137.1859:通行止め:町名まで/大谷町@37.5,137.176:孤立約300人:町名まで/国道249号大谷トンネル@37.4829,137.1998:通行止め/(主)大谷狼煙飯田線馬緤町@37.5074,137.2108:通行止め:町名まで/馬緤町@37.5085,137.2005:孤立約100人:町名まで/(一)上黒丸大谷線若山町上黒丸@37.4522,137.1691:通行止め:町名まで/(主)珠洲里線町野町寺山@37.4327,137.1238:通行止め:町名まで/町野地区@37.4246,137.0948:孤立人数確認中:町名まで';
+const EXAMPLE = '#国道249号沿岸(輪島市から珠洲市)の通行止めと孤立集落/令和6年1月3日15時00分現在/石川県「令和6年能登半島地震による被害等の状況について(第9報)」。印の位置は試験用の仮の値/試験(位置は仮の値)/国道249号稲舟町@37.3965,136.9273:通行止め:町名まで/国道249号大野町@37.3992,136.9418:通行止め:町名まで/国道249号白米町@37.4241,136.9999:通行止め:町名まで/国道249号名舟町@37.4308,137.0158:通行止め:町名まで/国道249号町野町大川@37.4488,137.0599:通行止め:町名まで/国道249号曽々木@37.4569,137.0762:通行止め:町名まで/曽々木地区@37.453,137.074:孤立人数確認中:町名まで/国道249号真浦町@37.4718,137.0913:通行止め2箇所:町名まで/真浦町@37.4657,137.0971:孤立残留8人救出中:町名まで/国道249号仁江町@37.4833,137.1072:通行止め:町名まで/国道249号大谷町@37.496,137.1859:通行止め:町名まで/大谷町@37.5,137.176:孤立約300人:町名まで/国道249号大谷トンネル@37.4829,137.1998:通行止め/(主)大谷狼煙飯田線馬緤町@37.5074,137.2108:通行止め:町名まで/馬緤町@37.5085,137.2005:孤立約100人:町名まで/(一)上黒丸大谷線若山町上黒丸@37.4522,137.1691:通行止め:町名まで/(主)珠洲里線町野町寺山@37.4327,137.1238:通行止め:町名まで/町野地区@37.4246,137.0948:孤立人数確認中:町名まで/以上';
 const ease = (t) => t * t * (3 - 2 * t);
 
 function page(heading, ...lines) {
@@ -542,12 +606,15 @@ function page(heading, ...lines) {
 
 const ROADS = { '(国)': '一般国道', '(主)': '主要地方道', '(一)': '一般都道府県道', '(市)': '市道', '(町)': '町道', '(村)': '村道' };
 
+// 件ごとの印の画面上の位置。重なる印は離す
+const spread = (items, place, least) => Spread.apart(items.map((it) => ({ marks: it.points.map(place), group: it.group, off: it.off })), least);
+
 // 縮尺を大きいほうから試し、図の中心も少しずらして、文字がすべて入る最も良い配置を選ぶ
-async function compose(want, sizes, size, fixed, tight) {
+async function compose(want, sizes, size, fixed, tight, least) {
   const base = Range.base(want.items), all = Range.marks(want.items);
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
-  const solve = (frame, group, options) => Layout.solve(want.items.flatMap((it, i) => (it.group <= group ? [{ marks: it.points.map(frame.toScreen), ...sizes[i], group: it.group, off: it.off }] : [])), size, { fixed, tight, ...options });
+  const solve = (frame, group, options) => Layout.solve(spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group <= group ? [{ marks, ...sizes[i], group: want.items[i].group, off: want.items[i].off }] : [])), size, { fixed, tight, ...options });
   let win = null;
   for (let step = 0; step < 2; step++) {
     const start = Range.start(want.items, size, step);
@@ -555,10 +622,12 @@ async function compose(want, sizes, size, fixed, tight) {
     const ink = await Base.measure(start), tries = [];
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
-      if (spots.every(inside)) tries.push({ frame, ink: ink(x, y), score: solve(frame, 0, { ink: ink(x, y), quick: true }).score + (spots.some(under) ? 500 : 0) });
+      if (!spots.every(inside)) continue;
+      await new Promise((r) => setTimeout(r)); // 件数が多いと一回が長い。間に画面を動かす
+      const plan = solve(frame, 0, { ink: ink(x, y), quick: true }); tries.push({ frame, ink: ink(x, y), plan, score: plan.score + (spots.some(under) ? 500 : 0) });
     }
     if (!tries.length) tries.push({ frame: start, ink: ink(0, 0), score: 0 });
-    const best = tries.reduce((a, b) => (b.score < a.score - 1e-9 ? b : a)); let { frame, ink: seen } = best, plan = solve(frame, 0, { ink: seen });
+    const best = tries.reduce((a, b) => (b.score < a.score - 1e-9 ? b : a)); let { frame, ink: seen } = best, plan = best.plan && !best.plan.missing.length ? best.plan : solve(frame, 0, { ink: seen }); // 見当の段階で全部置けていれば、詰め直しても同じ
     if (want.items.some((it) => it.group)) {
       // 足した件が図の外なら、縮尺はそのままで図をずらす。前からある枠も一緒にずらし、並びを保つ
       const q = all.map(frame.toScreen), slide = (key, len) => { const lo = Math.min(...q.map((p) => p[key])), hi = Math.max(...q.map((p) => p[key])); return Math.round(lo < Range.EDGE ? lo - Range.EDGE : hi > len - Range.EDGE ? hi - len + Range.EDGE : 0); };
@@ -594,14 +663,20 @@ async function start() {
   const shown = want.items.filter((it) => !it.off);
   const short = Object.entries(ROADS).filter(([k]) => want.items.some((it) => it.name.includes(k))).map((v) => v.join(' '));
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
+  let nudged = false;
   const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? '重なる印は、少し離して描いています。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
+  // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
+  $('tail').textContent = 'リンクに書かれた文字を、そのまま図にしたものです。内容と位置の正しさは、このサイトでは確かめていません。';
+  // 前の書き方のリンクは、途中で切れていても見分けられない
+  if (!want.whole) { const last = want.items.at(-1); $('tail').classList.add('warn'); $('tail').textContent += `このリンクには、終わりの印「/以上」がありません。途中で切れていないか、件数と、最後の件「${last.name} ${last.states.map((s) => s.text).join('、')}」を確かめてください。`; }
   watch();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   $('field').style.flex = `0 0 ${$('field').offsetHeight}px`;
+  const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
   const size = { w: $('map').clientWidth, h: $('map').clientHeight };
   const many = want.items.filter((it) => it.group === 0).length > 20; let tight, lead, fixed, frame, plan;
   want.items = Range.cast(want.items, size);
@@ -611,7 +686,7 @@ async function start() {
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
     fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
-    ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight));
+    ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
     if (!plan.missing.length) break;
   }
   const lost = plan.missing.map((i) => want.items[i].name);
@@ -621,9 +696,11 @@ async function start() {
   try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
   const bar = Frame.bar(frame.metres, size.w * 0.2);
 
-  const spotsNow = () => want.items.map((it) => it.points.map(view.spot));
+  const place = (put) => spread(want.items, put, lead.least), home = place(frame.toScreen);
+  nudged = want.items.some((it, i) => !it.off && it.points.some((p, j) => { const q = frame.toScreen(p), r = home[i][j]; return Math.hypot(q.x - r.x, q.y - r.y) > 1; }));
+  const spotsNow = () => (view.k === 0 ? home : place(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
-  const flat = offsets(plan.boxes, want.items.map((it) => it.points.map(frame.toScreen)), plan.boxes);
+  const flat = offsets(plan.boxes, home, plan.boxes);
   const above = lead.sizes.map(({ w, h }) => ({ x: -w / 2, y: -24 - h }));
   // 枠は、印からのずれで持つ。立体の置き場所は止まる向きで一度だけ計算し、動く間はそこへ寄せる。だから文字は跳ばない
   let aim = above, held = null, dim = null;
@@ -662,9 +739,9 @@ async function start() {
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
 
-  lead.draw(want.items.map((it) => it.points.map(frame.toScreen)), plan.boxes); legend();
+  lead.draw(home, plan.boxes); legend(); view.follow(() => draw(0));
   if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
-  words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
+  Base.check(); words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');
   // 触れているあいだは立体、手を離すと図に戻る
   let hold = null, rising = false;

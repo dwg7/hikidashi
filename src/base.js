@@ -22,9 +22,10 @@ const Base = (() => {
   }
   const tile = (address) => { if (!held.has(address)) held.set(address, take(address).catch((e) => { held.delete(address); throw e; })); return held.get(address); };
   // 地図の部品にも、上の取り方で渡す。bare: 画像のない範囲が図に入ったか
-  let bare = false;
+  let bare = false, drawn = 0;
+  const NONE = '図の範囲の画像を、配信元から一枚も取得できません。沖の海だけの範囲か、配信元の都合です。陸の地点を一つ足すか、時間をおいて開き直してください。';
   function serve(maplibre) {
-    maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (!im) bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
+    maplibre.addProtocol('sheet', async ({ url: address }) => { const im = await tile(address.replace('sheet://', 'https://')); if (im) drawn++; else bare = true; return { data: await createImageBitmap(im ?? Object.assign(document.createElement('canvas'), { width: 1, height: 1 })) }; });
   }
   const served = (address) => address.replace('https://', 'sheet://');
   const level = (frame) => Math.max(MIN, Math.min(MAX, Math.round(frame.zoom + 1))); // 地理院のズームは 256px が基準
@@ -47,8 +48,8 @@ const Base = (() => {
     const g = c.getContext('2d', { willReadFrequently: true }), k = 2 / CELL;
     g.fillStyle = '#ccc'; g.fillRect(0, 0, c.width, c.height);
     const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = [];
-    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); }));
-    await Promise.all(jobs);
+    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
+    if (!(await Promise.all(jobs)).some(Boolean)) throw fault(NONE);
     const d = g.getImageData(0, 0, c.width, c.height).data, cell = new Float32Array(W * H);
     for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; cell[(y >> 1) * W + (x >> 1)] += weight(d[i], d[i + 1], d[i + 2]) / 4; }
     // dx, dy: 図の中心をずらした割合。その図の左上から見た積算表を返す
@@ -58,6 +59,8 @@ const Base = (() => {
       return { step: CELL, cols, rows, sum };
     };
   }
+  // 一枚も描けていなければ止める。白地に印だけの図を見せない
+  const check = () => { if (!drawn) throw fault(NONE); };
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
   function sheet(frame, photo) {
     if (!photo) return { type: 'raster', tiles: [served(SHEET)], tileSize: 256, minzoom: MIN, maxzoom: MAX };
@@ -76,5 +79,5 @@ const Base = (() => {
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
   const credit = (frame, photo) => (!photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { measure, serve, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();

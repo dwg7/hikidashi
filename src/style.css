@@ -23,5 +23,14 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 #words { flex: 1 1 300px; }
 #note { font-weight: 600; }
 #source { color: #333; }
+/* ここから下は、資料に写す範囲の外 */
+#tail { border-top: 1px dashed #aaa; padding-top: 5px; font-size: 12px; color: #666; }
+#tail.warn { font-size: 13px; color: #8a5200; }
+/* 印刷: 開いたときの大きさのまま組み、図全体を紙の幅と高さに合わせて縮める。tan(atan2(長さ, 長さ)) は、長さどうしの割り算 */
+@media print {
+  #tail, #solid { display: none; }
+  html, body { height: 100vh; overflow: hidden; }
+  #figure { width: var(--wide); min-height: 0; transform-origin: 0 0; transform: scale(min(1, tan(atan2(100vw, var(--wide))), tan(atan2(98vh, var(--tall))))); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
 #page { max-width: 42em; margin: 0 auto; padding: 48px 20px; }
 #page p { margin: 14px 0; overflow-wrap: anywhere; }

@@ -12,18 +12,18 @@ const png = (size, [r, g, b]) => {
 const MAP = png(256, [230, 235, 215]), HEIGHT = png(512, [129, 0, 0]); // 標高 256m の平地
 const HTML = ['../dist/index.html', '../index.html'].map((p) => path.join(__dirname, p)).filter(fs.existsSync).map((p) => fs.readFileSync(p))[0]; // node build.js で作った物
 const HEAD = '#試験の図/令和6年1月3日15時/架空の報告/試験(位置は仮の値)/';
-const ROWS = '甲町@37.40,136.93:通行止め/乙町@37.45,137.07:孤立約30人/丙町@37.50,137.18:通行止め';
+const ROWS = '甲町@37.400,136.930:通行止め/乙町@37.450,137.070:孤立約30人/丙町@37.500,137.180:通行止め/以上';
 let chrome;
 before(async () => { if (!skip) chrome = await chromium.launch({ executablePath: process.env.CHROME, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); });
 after(() => chrome?.close());
 
 // sheet, height: 配信元の振る舞い。(z, x, y, 何回目) から HTTP の番号を返す
-async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850] } = {}) {
+async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT } = {}) {
   const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] } }), seen = {};
   await page.route('**/*', (route) => {
     const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: HTML });
     const n = seen[url] = (seen[url] ?? 0) + 1, [z, x, y] = url.replace(/\.\w+$/, '').split('/').slice(-3).map(Number), high = url.includes('mapterhorn'), status = (high ? height : sheet)(z, x, y, n);
-    route.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, contentType: 'image/png', body: status === 200 ? (high ? HEIGHT : MAP) : '' });
+    route.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, contentType: 'image/png', body: status === 200 ? (high ? land : MAP) : '' });
   });
   await page.goto('https://hikidashi.test/' + hash); await settled(page); return Object.assign(page, { seen });
 }
@@ -63,10 +63,36 @@ test('立体にして戻ると、同じ図になる', opts, async () => {
   await p.waitForTimeout(1500); a.ok(await drift(p) < 1.5); const again = await look(); a.ok(before[0] === again[0], '地図の絵'); a.equal(again[1], before[1]); await p.close();
 });
 test('置けない件を足しても、図は残り、置けない件の名前が出る', opts, async () => {
-  const p = await open(HEAD + ROWS + '/追加/' + '長'.repeat(120) + '@37.46,137.10:通行止め'); a.equal(await said(p), ''); a.match(await note(p), /ほか1件は文字を置けません/); await p.close();
+  const p = await open(HEAD + ROWS.replace('/以上', '/追加/' + '長'.repeat(120) + '@37.460,137.100:通行止め/以上')); a.equal(await said(p), ''); a.match(await note(p), /ほか1件は文字を置けません/); await p.close();
 });
 test('広すぎる範囲は、理由を出して止める', opts, async () => {
-  const p = await open(HEAD + '北@45.5,141.9:孤立/南@24.3,124.2:孤立', { size: [1200, 600] }); a.match(await said(p), /範囲が広すぎて/); await p.close();
-  const q = await open(HEAD + '札幌@43.06,141.35:孤立/東京@35.68,139.76:孤立/鹿児島@31.60,130.56:孤立'); a.equal(await said(q), '');
+  const p = await open(HEAD + '北@45.500,141.900:孤立/南@24.300,124.200:孤立', { size: [1200, 600] }); a.match(await said(p), /範囲が広すぎて/); await p.close();
+  const q = await open(HEAD + '札幌@43.060,141.350:孤立/東京@35.680,139.760:孤立/鹿児島@31.600,130.560:孤立'); a.equal(await said(q), '');
   a.ok(await q.evaluate(() => core.want.items.flatMap((i) => i.points).map(core.frame.toScreen).every((s) => s.x > 0 && s.y > 0 && s.x < core.frame.size.w && s.y < core.frame.size.h))); await q.close();
+});
+test('終わりの印がないリンクは、開くが、写す範囲の外で知らせる', opts, async () => {
+  const p = await open(HEAD + ROWS.replace('通行止め/以上', '通行止め2')), q = await open(HEAD + ROWS), tail = (v) => v.locator('#tail');
+  a.match(await tail(p).textContent(), /最後の件「丙町 通行止め2」/); a.ok((await tail(p).boundingBox()).y >= (await p.locator('#source').boundingBox()).y + (await p.locator('#source').boundingBox()).height); a.doesNotMatch(await tail(q).textContent(), /以上/); a.match(await tail(q).textContent(), /確かめていません/); await p.close(); await q.close();
+});
+test('地形図も写真も、一枚も取れなければ止める', opts, async () => {
+  const p = await open(HEAD + ROWS, { sheet: () => 404 }); a.match(await said(p), /一枚も取得できません/); await p.close();
+});
+test('重なる印を離して描き、図の下に書く', opts, async () => {
+  const p = await open(HEAD + '甲町@37.4000,136.9300:通行止め/乙町@37.4001,136.9301:孤立8人/丙町@37.500,137.180:通行止め/以上');
+  const at = await p.evaluate(() => [...document.querySelectorAll('#lead > g:nth-of-type(2) > g')].map((e) => { const m = e.getCTM(); return [m.e, m.f]; }));
+  a.ok(Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]) > 12); a.ok(await drift(p) < 12); a.match(await note(p), /少し離して/); await p.close();
+});
+test('標高の高い土地でも、立体の印が地面の点に合う', opts, async () => {
+  const p = await open(HEAD + ROWS, { land: png(512, [131, 132, 0]) }); await p.evaluate(() => core.raise(0.5)); await p.waitForTimeout(1500);
+  a.equal(await p.evaluate(() => core.k), 1); a.ok(await drift(p) < 1.5, String(await drift(p))); await p.close();
+});
+test('印刷とPDFでは、図全体が紙一枚に収まる', opts, async () => {
+  const p = await open(HEAD + ROWS, { size: [1600, 900] });
+  for (const paper of [{ width: 760, height: 1050 }, { width: 1050, height: 500 }]) {
+    await p.emulateMedia({ media: 'print' }); await p.setViewportSize(paper); await p.waitForTimeout(600);
+    const box = await p.evaluate(() => { const f = document.getElementById('figure').getBoundingClientRect(), s = document.getElementById('source').getBoundingClientRect(); return [f.left, f.right, f.top, Math.max(f.bottom, s.bottom), core.frame.size.w, document.getElementById('map').clientWidth]; });
+    a.ok(box[0] >= 0 && box[1] <= paper.width + 1 && box[2] >= 0 && box[3] <= paper.height + 1, box.join()); a.equal(box[4], box[5]); a.ok(await drift(p) < 1.5 * 2); a.equal(await p.evaluate(() => getComputedStyle(document.getElementById('lead')).visibility), 'visible');
+  }
+  for (const landscape of [false, true]) { const pdf = (await p.pdf({ format: 'A4', landscape, margin: { top: '1cm', bottom: '1cm', left: '1cm', right: '1cm' } })).toString('latin1'); a.equal(pdf.match(/\/Type\s*\/Page\b/g).length, 1); a.match(pdf, /\/Subtype\s*\/Image/); if (process.env.SHOW) fs.writeFileSync(`/tmp/print-${landscape}.pdf`, pdf, 'latin1'); }
+  await p.close();
 });

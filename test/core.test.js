@@ -1,7 +1,7 @@
 const test = require('node:test'), a = require('node:assert/strict');
-const Intent = require('../src/intent.js'), Layout = require('../src/layout.js'), Frame = require('../src/frame.js'), Range = require('../src/range.js');
+const Intent = require('../src/intent.js'), Layout = require('../src/layout.js'), Frame = require('../src/frame.js'), Range = require('../src/range.js'), Spread = require('../src/spread.js');
 const HEAD = '#沿岸の通行止め/令和6年1月3日15時現在/石川県第9報/';
-const RAW = HEAD + '真浦町@37.468,137.098:通行止め2箇所:孤立8人:重要/里山海道@37.29,136.9~37.23,136.92:通行止め';
+const RAW = HEAD + '真浦町@37.468,137.098:通行止め2箇所:孤立8人:重要/里山海道@37.290,136.900~37.230,136.920:通行止め';
 
 test('意図を読む', () => {
   const r = Intent.parse(RAW); a.equal(r.problem, undefined); a.equal(r.title, '沿岸の通行止め'); a.equal(r.items.length, 2);
@@ -13,16 +13,16 @@ test('エンコードの有無・二重・全角で同じ', () => {
 });
 test('読めないものは理由を付けて止める', () => {
   const p = (s) => Intent.parse(s).problem;
-  a.match(p('#題/甲@43,144:孤立'), /三つ/); a.match(p('#題/きのう/県/甲@43,144:孤立'), /日付/); a.match(p(HEAD), /一つも/);
-  for (const v of ['訓練', '試験(仮)', '写真', '追加']) a.match(p(`#題/1月3日/${v}/甲@43,144:孤立`), /出どころ/);
-  a.match(p(HEAD + '甲@144,43:孤立'), /範囲の外/); a.match(p(HEAD + '甲@43,144'), /状況/); a.match(p(HEAD + '甲@43:孤立'), /読み取れません/);
-  a.match(p(HEAD + '甲@43,144:孤立/'.repeat(51)), /51 件/); a.equal(p(HEAD + '甲@43,144:孤立/'.repeat(50) + '乙@43,144:孤立:外す'), undefined); a.ok(Intent.parse('https://x/').empty);
+  a.match(p('#題/甲@43.000,144.000:孤立'), /三つ/); a.match(p('#題/きのう/県/甲@43.000,144.000:孤立'), /日付/); a.match(p(HEAD), /一つも/);
+  for (const v of ['訓練', '試験(仮)', '写真', '追加']) a.match(p(`#題/1月3日/${v}/甲@43.000,144.000:孤立`), /出どころ/);
+  a.match(p(HEAD + '甲@144.000,43.000:孤立'), /範囲の外/); a.match(p(HEAD + '甲@43.000,144.000'), /状況/); a.match(p(HEAD + '甲@43:孤立'), /読み取れません/);
+  a.match(p(HEAD + '甲@43.000,144.000:孤立/'.repeat(51)), /51 件/); a.equal(p(HEAD + '甲@43.000,144.000:孤立/'.repeat(50) + '乙@43.000,144.000:孤立:外す'), undefined); a.ok(Intent.parse('https://x/').empty);
 });
 test('図全体の頼みと、件に付ける言葉を読む', () => {
-  const r = Intent.parse(HEAD + '訓練(くんれん)/写真/甲@43,144:通行止め:外す/乙@43,144:孤立:町名まで/追加/丙港@43,144:岸壁使用不可');
+  const r = Intent.parse(HEAD + '訓練(くんれん)/写真/甲@43.000,144.000:通行止め:外す/乙@43.000,144.000:孤立:町名まで/追加/丙港@43.000,144.000:岸壁使用不可');
   a.equal(r.problem, undefined); a.deepEqual(r.stamps, ['訓練(くんれん)']); a.equal(r.photo, true); a.equal(r.items[0].off, true); a.equal(r.items[1].coarse, true); a.deepEqual(r.items.map((i) => i.group), [0, 0, 1]); a.equal(r.items[2].states[0].kind, 'その他');
-  a.deepEqual(Intent.parse(HEAD + '試験(位置は仮の値)/甲@43,144:孤立/訓練').stamps, ['訓練', '試験(位置は仮の値)']);
-  a.match(Intent.parse(HEAD + '洪水マップ/甲@43,144:孤立').problem, /洪水マップ/); a.match(Intent.parse(HEAD + '甲@43,144:孤立:外す').problem, /一つも/);
+  a.deepEqual(Intent.parse(HEAD + '試験(位置は仮の値)/甲@43.000,144.000:孤立/訓練').stamps, ['訓練', '試験(位置は仮の値)']);
+  a.match(Intent.parse(HEAD + '洪水マップ/甲@43.000,144.000:孤立').problem, /洪水マップ/); a.match(Intent.parse(HEAD + '甲@43.000,144.000:孤立:外す').problem, /一つも/);
 });
 test('町名までの件があれば、狭い範囲でも小縮尺のまま', () => {
   const pts = [{ lat: 37.4718, lon: 137.0913 }, { lat: 37.4833, lon: 137.1072 }], size = { w: 1200, h: 700 };
@@ -88,9 +88,47 @@ test('外した件は場所だけ残す。残すと縮尺が変わる件だけ�
   a.equal(kept.length, 4); a.ok(!kept.some((it) => it.off)); a.equal(Range.start(kept, size).scale, one); a.ok(Range.start(slip, size).scale > 10 * one);
 });
 test('印の意味が逆になる言葉は止める', () => {
-  const p = (s) => Intent.parse(HEAD + '甲@43,144:' + s);
+  const p = (s) => Intent.parse(HEAD + '甲@43.000,144.000:' + s);
   for (const s of ['通行止め解除', '通行止めは解除', '通行止め(解除)', '通行止め:解除', '孤立解消', '孤立集落なし', '片側通行解除']) a.match(p(s).problem ?? '', /意味が逆/, s);
   for (const s of ['通行止め(う回路なし)', '通行止め(10時解除予定)', '孤立約30人(けが人なし)', '通行可能(制限なし)', '停電解消', '通行止め']) a.equal(p(s).problem, undefined, s);
-  a.equal(Intent.parse(HEAD + '甲@43,144:通行止め解除:外す/乙@43,144:孤立').problem, undefined);
+  a.equal(Intent.parse(HEAD + '甲@43.000,144.000:通行止め解除:外す/乙@43.000,144.000:孤立').problem, undefined);
   a.equal(p('全面通行止め').items[0].states[0].kind, '通行止め');
+});
+test('終わりの印があるリンクは、どこで切れても、間違った図にならない', () => {
+  const full = HEAD + '試験(仮)/甲町@37.400,136.930:孤立約300人/乙町@37.450,137.070:通行止め12箇所:町名まで', want = Intent.parse(full + '/以上');
+  a.equal(want.problem, undefined); a.equal(want.whole, true); a.equal(want.items.length, 2);
+  for (const link of [full + '/以上', '#' + encodeURIComponent((full + '/以上').slice(1)), encodeURI(full + '/以上2件')]) for (let n = 1; n < link.length; n++) {
+    const r = Intent.parse(link.slice(0, n)); if (r.problem || r.empty) continue;
+    if (r.whole) a.deepEqual(r.items, want.items, link.slice(0, n)); // 印の後ろの「2件」だけが切れたもの。中身はそろっている
+  }
+  a.match(Intent.parse(encodeURI(full).slice(0, -4)).problem, /切れているか壊れて/); a.match(Intent.parse(full + '/以').problem, /途中で切れて/);
+});
+test('終わりの印: 前の書き方も読む。件数の違いと、印の後の続きは止める', () => {
+  const p = (s) => Intent.parse(HEAD + '甲@43.000,144.000:孤立/乙@43.000,145.000:孤立:外す' + s);
+  a.equal(p('').whole, false); a.equal(p('').problem, undefined); a.equal(p('/以上1件').problem, undefined); a.match(p('/以上2件').problem, /1 件です/); a.match(p('/以上/追加/丙@43.000,144.000:孤立').problem, /後に続き/);
+});
+test('文の中の % で、全体の読み取りをやめない', () => {
+  const r = Intent.parse(encodeURI(HEAD) + encodeURI('甲@43.000,144.000:断水') + '50%' + encodeURI('の世帯/以上')); a.equal(r.problem, undefined); a.equal(r.items[0].states[0].text, '断水50%の世帯');
+});
+test('打ち消しの言い方を、赤い×や青い丸にしない。予定と見込みは通す', () => {
+  const p = (s) => Intent.parse(HEAD + `甲@43.000,144.000:${s}/以上`).problem;
+  for (const v of ['通行止め解除', '孤立なし', '通行止め、解除済み', '通行止め(15時に解除)', '孤立(8人、解消済み)', '通行止め終了']) a.match(p(v) ?? '', /逆になる/, v);
+  for (const v of ['通行止め(う回路なし)', '通行止め(10時解除予定)', '通行止め(15時に解除見込み)', '通行止め(解除は未定)', '通行止め、解除されていない', '孤立(工事終了まで)', '孤立8人']) a.equal(p(v), undefined, v);
+  a.equal(p('通行止め解除:外す/乙@43.000,144.000:孤立'), undefined);
+});
+test('時刻の「:」では分けない。数字だけの状況と時点、粗すぎる位置は止める', () => {
+  const p = (s) => Intent.parse(HEAD + s), said = (s) => p(s).items[0].states.map((v) => v.text);
+  a.deepEqual(said('甲@43.000,144.000:15:30に通行止め:孤立8人'), ['15:30に通行止め', '孤立8人']); a.deepEqual(said('甲@43.000,144.000:通行止め(8:05から17:30まで)'), ['通行止め(8:05から17:30まで)']);
+  a.deepEqual(said('甲@43.000,144.123:30人孤立'), ['30人孤立']); a.match(p('甲@43.000,144.000:孤立:300').problem, /数字だけ/);
+  a.match(Intent.parse('#題/1/3 15時/甲@43.000,144.000:孤立').problem, /1月3日/);
+  for (const v of ['37,137', '37.4,137.1', '37.46,137.09', '37.468,137.098~37.5,137.1']) a.match(p(`甲@${v}:孤立`).problem, /粗すぎ/, v); a.equal(p('甲@37.5,137.176:孤立').problem, undefined);
+});
+test('重なる印は離す。前からある印は、足した件や外した件で動かない', () => {
+  const at = (x, y, more) => ({ marks: [{ x, y }], group: 0, ...more }), far = (l) => l.flat().every((p, i, m) => m.every((q, j) => i === j || Math.hypot(p.x - q.x, p.y - q.y) > 15.5));
+  const pair = [at(100, 100), at(104, 100), at(300, 300)], first = Spread.apart(pair, 16);
+  a.ok(far(first)); a.deepEqual(first[2], [{ x: 300, y: 300 }]); a.ok(Math.abs(first[0][0].x + first[1][0].x - 204) < 1e-6);
+  a.ok(far(Spread.apart(Array.from({ length: 5 }, () => at(50, 50)), 16)));
+  const more = Spread.apart([...pair, at(100, 100, { group: 1 })], 16); a.deepEqual(more.slice(0, 3), first); a.ok(far(more));
+  a.deepEqual(Spread.apart([{ ...pair[0], off: true }, ...pair.slice(1)], 16), first);
+  a.deepEqual(Spread.apart([at(100, 100, { off: true }), at(100, 100, { group: 1 })], 16)[1], [{ x: 100, y: 100 }]);
 });

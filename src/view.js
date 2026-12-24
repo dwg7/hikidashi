@@ -43,7 +43,9 @@ const View = (() => {
       const s = spot(p), g = map.unproject([s.x, s.y]), m = Math.cos(p.lat * Math.PI / 180) * 111320;
       return Math.hypot((g.lng - p.lon) * m, (g.lat - p.lat) * 111320) > 25 * frame.metres;
     }
-    return { map, times, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
+    // 立体のあいだ、地図が描かれるたびに呼ぶ。標高は後から届くので、印はそのつど合わせる
+    const follow = (f) => map.on('render', () => { if (k > 0) f(); });
+    return { map, times, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();

@@ -35,6 +35,7 @@ const Lead = (() => {
       svg.append(make('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: '#fff', stroke: '#b3261e', 'stroke-width': f * 0.12 }), make('text', { x: r.x + f / 2, y: r.y + f * 1.16, 'font-size': f, 'font-weight': 700, fill: '#b3261e' }, text));
       return r;
     }
+    // least（下で返す）: 二つの印を見分けられる、中心どうしの間隔
     // spots: 印の位置（件ごとの配列）  at: 枠の左上（置けなかった件は null）
     function draw(spots, at, dim = () => false) {
       parts.forEach((p, i) => {
@@ -47,7 +48,7 @@ const Lead = (() => {
         });
       });
     }
-    return { sizes: parts.map(({ w, h }) => ({ w, h })), draw, stamp };
+    return { sizes: parts.map(({ w, h }) => ({ w, h })), draw, stamp, least: R * 1.8 };
   }
   return { create };
 })();

@@ -33,7 +33,7 @@ const Layout = (() => {
       if (x < GAP || y < GAP || x + it.w > frame.w - GAP || y + it.h > frame.h - GAP) return null;
       if (fixed.some((f) => hit(r, f, GAP)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
       const lines = it.marks.map((m) => [m, near(m, r)]);
-      if (lines.some(([a, b]) => marks.some((m) => m.i !== i && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
+      if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
       return { r, lines, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
