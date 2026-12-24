@@ -125,10 +125,17 @@ test('時刻の「:」では分けない。数字だけの状況と時点、粗�
 });
 test('重なる印は離す。前からある印は、足した件や外した件で動かない', () => {
   const at = (x, y, more) => ({ marks: [{ x, y }], group: 0, ...more }), far = (l) => l.flat().every((p, i, m) => m.every((q, j) => i === j || Math.hypot(p.x - q.x, p.y - q.y) > 15.5));
-  const pair = [at(100, 100), at(104, 100), at(300, 300)], first = Spread.apart(pair, 16);
+  const pair = [at(100, 100), at(104, 100), at(300, 300)], go = (v) => Spread.apart(v, 16), first = go(pair).at;
   a.ok(far(first)); a.deepEqual(first[2], [{ x: 300, y: 300 }]); a.ok(Math.abs(first[0][0].x + first[1][0].x - 204) < 1e-6);
-  a.ok(far(Spread.apart(Array.from({ length: 5 }, () => at(50, 50)), 16)));
-  const more = Spread.apart([...pair, at(100, 100, { group: 1 })], 16); a.deepEqual(more.slice(0, 3), first); a.ok(far(more));
-  a.deepEqual(Spread.apart([{ ...pair[0], off: true }, ...pair.slice(1)], 16), first);
-  a.deepEqual(Spread.apart([at(100, 100, { off: true }), at(100, 100, { group: 1 })], 16)[1], [{ x: 100, y: 100 }]);
+  const more = go([...pair, at(100, 100, { group: 1 })]); a.deepEqual(more.at.slice(0, 3), first); a.ok(far(more.at)); a.deepEqual(more.lost, []);
+  a.deepEqual(go([{ ...pair[0], off: true }, ...pair.slice(1)]).at, first);
+  a.deepEqual(go([at(100, 100, { off: true }), at(100, 100, { group: 1 })]).at[1], [{ x: 100, y: 100 }]);
+});
+test('一か所に固まった印は輪に並べ、本当の位置の点を埋もれさせない。読めないほどなら知らせる', () => {
+  const pile = (n, step = 0) => Array.from({ length: n }, (_, i) => ({ marks: [{ x: 300 + step * (i % 4), y: 300 + step * (i >> 2) }], group: 0 })), R = 16 / 1.8;
+  for (const [n, step] of [[2, 0], [3, 0], [4, 0], [7, 0], [12, 0], [6, 2], [12, 2]]) {
+    const items = pile(n, step), { at, dots, lost } = Spread.apart(items, 16); a.deepEqual(lost, [], `${n}/${step}`);
+    at.forEach(([p], i) => { for (let j = i + 1; j < n; j++) a.ok(Math.hypot(p.x - at[j][0].x, p.y - at[j][0].y) > 15); if (dots[i][0]) at.forEach(([q], j) => a.ok(i === j || Math.hypot(q.x - items[i].marks[0].x, q.y - items[i].marks[0].y) > R)); });
+  }
+  a.ok(Spread.apart(pile(30), 16).lost.length > 0);
 });

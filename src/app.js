@@ -19,13 +19,19 @@ async function compose(want, sizes, size, fixed, tight, least) {
   const base = Range.base(want.items), all = Range.marks(want.items);
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
-  // 大きく離した印の本当の位置も、枠で隠さない
-  const roots = (frame, group) => spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group > group ? [] : marks.flatMap((m, j) => { const q = frame.toScreen(want.items[i].points[j]); return Spread.far(m, q, least) ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; })));
-  const solve = (frame, group, options) => Layout.solve(spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group <= group ? [{ marks, ...sizes[i], group: want.items[i].group, off: want.items[i].off }] : [])), size, { fixed, tight, avoid: roots(frame, group), ...options });
+  // 件ごとの印は、先に全部の件で離しておく。足す前の配置でも、足した後と同じ所に印がある
+  function solve(frame, group, options) {
+    const { at, dots } = spread(want.items, frame.toScreen, least), on = want.items.flatMap((it, i) => (it.group <= group ? [i] : []));
+    // 大きく離した印の本当の位置も、枠で隠さない
+    const avoid = on.flatMap((i) => dots[i].flatMap((dot, j) => { const q = frame.toScreen(want.items[i].points[j]); return dot ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; }));
+    return Layout.solve(on.map((i) => ({ marks: at[i], ...sizes[i], group: want.items[i].group, off: want.items[i].off })), size, { fixed, tight, avoid, ...options });
+  }
   let win = null;
   for (let step = 0; step < 2; step++) {
     const start = Range.start(want.items, size, step);
     if (!start) throw Base.fault('地点の範囲が広すぎて、まともな縮尺の一枚に収まりません。地域を分けて、別々の図にしてください。');
+    // 混みすぎて読めない縮尺は使わない
+    const { lost } = spread(want.items, start.toScreen, least); if (lost.length) { if (win) break; return { lost }; }
     const ink = await Base.measure(start), tries = [];
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
@@ -72,7 +78,7 @@ async function start() {
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
   let nudged = false, tied = false;
   const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（細い線の先の小さな点が、本当の位置）' : ''}。` : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
   // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
@@ -93,8 +99,9 @@ async function start() {
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
     fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
-    ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
-    if (!plan.missing.length) break;
+    let crowd; ({ frame, plan, lost: crowd } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
+    if (crowd && tight) { const names = crowd.map((i) => want.items[i].name); throw Base.fault(`地点が混み合って、印を見分けられません。混んでいる所: ${names.slice(0, 5).join('、')}${names.length > 5 ? `など${names.length}件` : ''}。この辺りだけの図と、残りの図に分けてください。`); }
+    if (plan && !plan.missing.length) break;
   }
   const lost = plan.missing.map((i) => want.items[i].name);
   const photo = want.photo && Base.hasPhoto(frame);
@@ -103,9 +110,11 @@ async function start() {
   try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
   const bar = Frame.bar(frame.metres, size.w * 0.2);
 
-  const place = (put) => spread(want.items, put, lead.least), home = place(frame.toScreen), truth = (put) => want.items.map((it) => it.points.map(put));
+  const truth = (put) => want.items.map((it) => it.points.map(put)), real = truth(frame.toScreen), { at: home, dots } = spread(want.items, frame.toScreen, lead.least);
+  // 立体でも、図と同じ向きに離す
+  const place = (put) => Spread.loosen(want.items.map((it, i) => ({ marks: it.points.map((p, j) => { const q = put(p); return { x: q.x + home[i][j].x - real[i][j].x, y: q.y + home[i][j].y - real[i][j].y }; }), group: it.group, off: it.off })), lead.least);
   nudged = want.items.some((it, i) => !it.off && it.points.some((p, j) => { const q = frame.toScreen(p), r = home[i][j]; return Math.hypot(q.x - r.x, q.y - r.y) > 1; }));
-  tied = want.items.some((it, i) => !it.off && it.points.some((p, j) => Spread.far(home[i][j], frame.toScreen(p), lead.least)));
+  tied = want.items.some((it, i) => !it.off && dots[i].some(Boolean));
   const spotsNow = () => (view.k === 0 ? home : place(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
   const flat = offsets(plan.boxes, home, plan.boxes);
@@ -119,10 +128,10 @@ async function start() {
   }
   function draw(dt) {
     const k = view.k, spots = spotsNow();
-    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, truth(frame.toScreen)); }
+    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, real, dots); }
     const pull = 1 - Math.exp(-dt / 0.3), mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
     held = (held ?? aim).map((h, i) => mix(h, aim[i], pull));
-    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), (i, j) => k > 0.9 && dim?.[i][j]);
+    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), dots, (i, j) => k > 0.9 && dim?.[i][j]);
   }
   function legend() {
     const solid = view.k > 0;
@@ -147,7 +156,7 @@ async function start() {
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
 
-  lead.draw(home, plan.boxes, truth(frame.toScreen)); legend(); view.follow(() => draw(0));
+  lead.draw(home, plan.boxes, real, dots); legend(); view.follow(() => draw(0));
   if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
   Base.check(); words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');

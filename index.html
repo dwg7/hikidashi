@@ -259,27 +259,82 @@ if (typeof module !== 'undefined') module.exports = Range;
 
 // 離す: 近すぎて重なる印を、見分けられるだけ離す。地図でいう転位。地図も意味も知らない。
 // 後から足した件（group が大きい件）だけが動き、前からある印は動かない。外した件(off)の場所は、後の件へ明け渡す。
+// 混み合って押し合いでは見分けられないときは、本当の位置を囲む輪に並べる。それでも読めなければ、読めない件を返す。
 const Spread = (() => {
-  // items: [{ marks: [{x,y}], group, off }]  least: 印の中心どうしの最小の間隔。返すのは、離した後の marks の配列
-  function apart(items, least) {
-    const all = items.flatMap((it, i) => it.marks.map((m) => ({ x: m.x, y: m.y, i, g: it.group ?? 0, off: it.off })));
+  const WIDEST = 2.3; // 輪の半径の上限（最小の間隔の何倍か）。これより遠いと、印と本当の位置のつながりを追えない
+  const gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const list = (items) => items.flatMap((it, i) => it.marks.map((m, j) => ({ x: m.x, y: m.y, i, j, g: it.group ?? 0, off: Boolean(it.off) })));
+  const pack = (items, all) => items.map((it, i) => it.marks.map((_, j) => { const m = all.find((v) => v.i === i && v.j === j); return { x: m.x, y: m.y }; }));
+  const apartFrom = (p, q) => p.i === q.i || (p.off && p.g < q.g) || (q.off && q.g < p.g); // 互いに気にしない二つ
+
+  // 近すぎる二つを押し離すことを、落ち着くまで繰り返す
+  function push(all, least) {
     for (let round = 0; round < 40; round++) {
       let moved = false;
       for (let a = 0; a < all.length; a++) for (let b = a + 1; b < all.length; b++) {
         const p = all[a], q = all[b], dx = q.x - p.x, dy = q.y - p.y;
-        if (p.i === q.i || Math.abs(dx) >= least || Math.abs(dy) >= least || (p.off && p.g < q.g) || (q.off && q.g < p.g)) continue;
+        if (Math.abs(dx) >= least || Math.abs(dy) >= least || apartFrom(p, q)) continue;
         const d = Math.hypot(dx, dy); if (d >= least - 0.1) continue;
-        // 同じ位置なら左右に並べる。3つ以上が一直線に固まらないよう、番号で少し向きを変える
+        // 同じ位置なら左右に並べる。番号で少し向きを変える
         const t = 0.7 * (b - a - 1), ux = d < 0.01 ? Math.cos(t) : dx / d, uy = d < 0.01 ? Math.sin(t) : dy / d, need = least - d, share = p.g === q.g ? 0.5 : p.g < q.g ? 0 : 1;
         p.x -= ux * need * share; p.y -= uy * need * share; q.x += ux * need * (1 - share); q.y += uy * need * (1 - share); moved = true;
       }
       if (!moved) break;
     }
-    return items.map((_, i) => all.filter((m) => m.i === i).map(({ x, y }) => ({ x, y })));
+    return all;
   }
-  // 二つの印を半分ずつ離したときより大きく動いたか。動いた印には、本当の位置を添える
-  const far = (p, q, least) => Math.hypot(p.x - q.x, p.y - q.y) > 0.6 * least;
-  return { apart, far };
+  // 印の読み取りやすさを調べる。root は本当の位置
+  // dot: 大きく動いたので、本当の位置に点を置く印  lost: 点がほかの印に埋もれ、どこの話か追えない印
+  function judge(all, root, least) {
+    const R = least / 1.8, far = all.map((p, n) => gap(p, root[n]) > 0.6 * least), dot = all.map(() => false), lost = [];
+    all.forEach((p, n) => {
+      if (!far[n] || p.off) return;
+      const over = all.flatMap((q, m) => (m !== n && !q.off && gap(q, root[n]) < 1.35 * R ? [m] : []));
+      if (!over.length) dot[n] = true;
+      else if (!over.some((m) => !far[m] && gap(p, all[m]) < 1.15 * least)) lost.push(n); // 本当の位置に動いていない印があり、その隣に並んでいれば、点がなくてもわかる
+    });
+    return { dot, lost };
+  }
+  // n と、本当の位置が近いつながりにある印
+  function club(all, root, n, least) {
+    const own = [n]; for (const a of own) all.forEach((q, b) => { if (!own.includes(b) && !q.off && q.g === all[n].g && gap(root[a], root[b]) < least) own.push(b); });
+    return own;
+  }
+  // 混み合った印を、本当の位置を囲む輪に並べる
+  function ring(all, root, lost, least) {
+    const seen = new Set();
+    for (const n of lost) {
+      if (seen.has(n)) continue;
+      const set = club(all, root, n, least);
+      set.forEach((m) => seen.add(m));
+      const c = { x: set.reduce((v, m) => v + root[m].x, 0) / set.length, y: set.reduce((v, m) => v + root[m].y, 0) / set.length }, reach = Math.max(...set.map((m) => gap(root[m], c)));
+      const radius = Math.max(reach + 0.95 * least, set.length > 1 ? (1.02 * least) / (2 * Math.sin(Math.PI / set.length)) : 0); if (radius > WIDEST * least) continue;
+      const angle = (m) => (gap(root[m], c) < 0.5 ? 0 : Math.atan2(root[m].y - c.y, root[m].x - c.x));
+      set.sort((a, b) => angle(a) - angle(b) || a - b).forEach((m, k) => { const t = angle(set[0]) + (2 * Math.PI * k) / set.length; all[m].x = c.x + radius * Math.cos(t); all[m].y = c.y + radius * Math.sin(t); });
+    }
+    return all;
+  }
+  // items: [{ marks: [{x,y}], group, off }]  least: 見分けられる、印の中心どうしの間隔
+  // 返すのは { at: 離した後の marks の配列, dots: 本当の位置に点を置くか, lost: 混みすぎて読めない所の件の番号 }
+  function apart(items, least) {
+    const root = list(items), one = items.map((it) => ({ marks: it.marks, off: it.off, group: 0 }));
+    let all = null, seen = null;
+    // 押し合い、輪、の順に試す。だめなら、前からある印も動かしてよいことにして、もう一度
+    for (const [set, round] of [[items, false], [items, true], [one, false], [one, true]]) {
+      all = push(list(set).filter((m) => set === items || !m.off), least);
+      const own = all.map((m) => root.find((v) => v.i === m.i && v.j === m.j));
+      seen = judge(all, own, least);
+      if (seen.lost.length && round) { all = push(ring(all, own, seen.lost, least), least); seen = judge(all, own, least); }
+      if (!seen.lost.length) break;
+    }
+    const own = all.map((m) => root.find((v) => v.i === m.i && v.j === m.j)), crowd = seen.lost.flatMap((n) => club(all, own, n, least));
+    const full = root.map((m) => all.find((v) => v.i === m.i && v.j === m.j) ?? m);
+    const dots = items.map((it, i) => it.marks.map((_, j) => seen.dot[all.findIndex((v) => v.i === i && v.j === j)] ?? false));
+    return { at: pack(items, full), dots, lost: [...new Set(crowd.map((n) => all[n].i))].sort((a, b) => a - b) };
+  }
+  // 動いている間に使う。離した印を少しだけ押し合わせる。並べ方は変えないので、跳ばない
+  const loosen = (items, least) => pack(items, push(list(items), least));
+  return { apart, loosen };
 })();
 if (typeof module !== 'undefined') module.exports = Spread;
 
@@ -567,7 +622,7 @@ const Lead = (() => {
       const legs = it.points.map(() => { const back = make('line', { stroke: '#fff', 'stroke-width': 4.5 }), line = make('line', { stroke: color, 'stroke-width': 1.8 }); lines.append(back, line); return [back, line]; });
       const marks = it.points.map(() => { const m = sign(it.states[0].kind, R); signs.append(m); return m; });
       // 大きく離した印の、本当の位置に置く小さな点と、印までの細い線
-      const ties = it.points.map(() => { const line = make('line', { stroke: color, 'stroke-width': 1 }), dot = make('circle', { r: 2.4, fill: color, stroke: '#fff', 'stroke-width': 1 }); lines.append(line); roots.append(dot); return [line, dot]; });
+      const ties = it.points.map(() => { const line = make('line', { stroke: '#222', 'stroke-width': 1 }), dot = make('circle', { r: 2.4, fill: '#222', stroke: '#fff', 'stroke-width': 1 }); lines.append(line); roots.append(dot); return [line, dot]; });
       const box = make('g'); box.append(make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }));
       box.append(make('text', { x: pad, y: pad + font * 0.86, 'font-weight': 700, 'font-size': font, fill: '#111' }, it.name));
       it.states.forEach((s, i) => { const y = pad + font * 0.86 + row * (i + 1), c = LOOK[s.kind][0], g = sign(s.kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); box.append(g, make('text', { x: pad + indent, y, 'font-weight': 600, 'font-size': font, fill: c }, s.text)); });
@@ -584,14 +639,14 @@ const Lead = (() => {
     }
     // least（下で返す）: 二つの印を見分けられる、中心どうしの間隔
     // spots: 印の位置（件ごとの配列）  at: 枠の左上（置けなかった件は null）
-    // truth: 離す前の印の位置
-    function draw(spots, at, truth, dim = () => false) {
+    // truth: 離す前の印の位置  dots: そこに点を置いて線でつなぐか
+    function draw(spots, at, truth, dots, dim = () => false) {
       parts.forEach((p, i) => {
         const b = at[i], show = b ? '' : 'none'; p.box.style.display = show;
         if (b) p.box.setAttribute('transform', `translate(${b.x.toFixed(1)} ${b.y.toFixed(1)})`);
         spots[i].forEach((s, j) => {
           p.marks[j].setAttribute('transform', `translate(${s.x.toFixed(1)} ${s.y.toFixed(1)})`); p.marks[j].style.opacity = dim(i, j) ? 0.35 : 1;
-          const q = truth[i][j], [tie, dot] = p.ties[j], apart = Spread.far(s, q, R * 1.8); tie.style.display = dot.style.display = apart ? '' : 'none';
+          const q = truth[i][j], [tie, dot] = p.ties[j], apart = dots[i][j]; tie.style.display = dot.style.display = apart ? '' : 'none';
           if (apart) { dot.setAttribute('cx', q.x); dot.setAttribute('cy', q.y); tie.setAttribute('x1', q.x); tie.setAttribute('y1', q.y); tie.setAttribute('x2', s.x); tie.setAttribute('y2', s.y); }
           const to = b && Layout.near(s, { ...b, w: p.w, h: p.h });
           for (const l of p.legs[j]) { l.style.display = show; if (to) { l.setAttribute('x1', s.x); l.setAttribute('y1', s.y); l.setAttribute('x2', to.x); l.setAttribute('y2', to.y); } }
@@ -624,13 +679,19 @@ async function compose(want, sizes, size, fixed, tight, least) {
   const base = Range.base(want.items), all = Range.marks(want.items);
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
-  // 大きく離した印の本当の位置も、枠で隠さない
-  const roots = (frame, group) => spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group > group ? [] : marks.flatMap((m, j) => { const q = frame.toScreen(want.items[i].points[j]); return Spread.far(m, q, least) ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; })));
-  const solve = (frame, group, options) => Layout.solve(spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group <= group ? [{ marks, ...sizes[i], group: want.items[i].group, off: want.items[i].off }] : [])), size, { fixed, tight, avoid: roots(frame, group), ...options });
+  // 件ごとの印は、先に全部の件で離しておく。足す前の配置でも、足した後と同じ所に印がある
+  function solve(frame, group, options) {
+    const { at, dots } = spread(want.items, frame.toScreen, least), on = want.items.flatMap((it, i) => (it.group <= group ? [i] : []));
+    // 大きく離した印の本当の位置も、枠で隠さない
+    const avoid = on.flatMap((i) => dots[i].flatMap((dot, j) => { const q = frame.toScreen(want.items[i].points[j]); return dot ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; }));
+    return Layout.solve(on.map((i) => ({ marks: at[i], ...sizes[i], group: want.items[i].group, off: want.items[i].off })), size, { fixed, tight, avoid, ...options });
+  }
   let win = null;
   for (let step = 0; step < 2; step++) {
     const start = Range.start(want.items, size, step);
     if (!start) throw Base.fault('地点の範囲が広すぎて、まともな縮尺の一枚に収まりません。地域を分けて、別々の図にしてください。');
+    // 混みすぎて読めない縮尺は使わない
+    const { lost } = spread(want.items, start.toScreen, least); if (lost.length) { if (win) break; return { lost }; }
     const ink = await Base.measure(start), tries = [];
     for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
@@ -677,7 +738,7 @@ async function start() {
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
   let nudged = false, tied = false;
   const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（細い線の先の小さな点が、本当の位置）' : ''}。` : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
   // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
@@ -698,8 +759,9 @@ async function start() {
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
     fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
-    ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
-    if (!plan.missing.length) break;
+    let crowd; ({ frame, plan, lost: crowd } = await compose(want, lead.sizes, size, fixed, tight, lead.least));
+    if (crowd && tight) { const names = crowd.map((i) => want.items[i].name); throw Base.fault(`地点が混み合って、印を見分けられません。混んでいる所: ${names.slice(0, 5).join('、')}${names.length > 5 ? `など${names.length}件` : ''}。この辺りだけの図と、残りの図に分けてください。`); }
+    if (plan && !plan.missing.length) break;
   }
   const lost = plan.missing.map((i) => want.items[i].name);
   const photo = want.photo && Base.hasPhoto(frame);
@@ -708,9 +770,11 @@ async function start() {
   try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
   const bar = Frame.bar(frame.metres, size.w * 0.2);
 
-  const place = (put) => spread(want.items, put, lead.least), home = place(frame.toScreen), truth = (put) => want.items.map((it) => it.points.map(put));
+  const truth = (put) => want.items.map((it) => it.points.map(put)), real = truth(frame.toScreen), { at: home, dots } = spread(want.items, frame.toScreen, lead.least);
+  // 立体でも、図と同じ向きに離す
+  const place = (put) => Spread.loosen(want.items.map((it, i) => ({ marks: it.points.map((p, j) => { const q = put(p); return { x: q.x + home[i][j].x - real[i][j].x, y: q.y + home[i][j].y - real[i][j].y }; }), group: it.group, off: it.off })), lead.least);
   nudged = want.items.some((it, i) => !it.off && it.points.some((p, j) => { const q = frame.toScreen(p), r = home[i][j]; return Math.hypot(q.x - r.x, q.y - r.y) > 1; }));
-  tied = want.items.some((it, i) => !it.off && it.points.some((p, j) => Spread.far(home[i][j], frame.toScreen(p), lead.least)));
+  tied = want.items.some((it, i) => !it.off && dots[i].some(Boolean));
   const spotsNow = () => (view.k === 0 ? home : place(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
   const flat = offsets(plan.boxes, home, plan.boxes);
@@ -724,10 +788,10 @@ async function start() {
   }
   function draw(dt) {
     const k = view.k, spots = spotsNow();
-    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, truth(frame.toScreen)); }
+    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, real, dots); }
     const pull = 1 - Math.exp(-dt / 0.3), mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
     held = (held ?? aim).map((h, i) => mix(h, aim[i], pull));
-    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), (i, j) => k > 0.9 && dim?.[i][j]);
+    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), dots, (i, j) => k > 0.9 && dim?.[i][j]);
   }
   function legend() {
     const solid = view.k > 0;
@@ -752,7 +816,7 @@ async function start() {
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
 
-  lead.draw(home, plan.boxes, truth(frame.toScreen)); legend(); view.follow(() => draw(0));
+  lead.draw(home, plan.boxes, real, dots); legend(); view.follow(() => draw(0));
   if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
   Base.check(); words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');

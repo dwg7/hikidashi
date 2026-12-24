@@ -99,6 +99,6 @@ test('印刷とPDFでは、図全体が紙一枚に収まる', opts, async () =>
 test('密集して大きく動かした印には、本当の位置の点と線を付ける', opts, async () => {
   const p = await open(HEAD + Array.from({ length: 12 }, (_, i) => `町${i}@${(37.4 + 0.002 * (i % 4)).toFixed(3)},${(136.93 + 0.002 * (i >> 2)).toFixed(3)}:孤立`).join('/') + '/遠@43.060,141.350:通行止め/以上');
   const r = await p.evaluate(() => { const g = [...document.querySelectorAll('#lead > g')], c = [...g[2].children], boxes = core.plan.boxes.map((b, i) => ({ ...b })); return core.want.items.flatMap((it) => it.points).map((q, i) => { const m = core.frame.toScreen(q), at = g[1].children[i].getCTM(), o = g[1].getCTM(); return { moved: Math.hypot(at.e - o.e - m.x, at.f - o.f - m.y), shown: c[i].style.display !== 'none', off: Math.hypot(+c[i].getAttribute('cx') - m.x, +c[i].getAttribute('cy') - m.y), covered: boxes.some((b) => m.x > b.x && m.x < b.x + b.w && m.y > b.y && m.y < b.y + b.h) }; }); });
-  a.ok(r.some((v) => v.moved > 15)); for (const v of r) { if (v.moved > 11) a.ok(v.shown); if (v.shown) { a.ok(v.off < 0.1); a.ok(!v.covered); } }
+  a.ok(r.some((v) => v.moved > 15 && v.shown)); for (const v of r) { if (v.shown) { a.ok(v.off < 0.1); a.ok(!v.covered); } }
   a.match(await note(p), /小さな点が、本当の位置/); await p.close();
 });
