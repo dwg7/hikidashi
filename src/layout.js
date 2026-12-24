@@ -106,7 +106,7 @@ const Layout = (() => {
       items.forEach((it, i) => { gone[i] = Boolean(it.off) && group(i) < g; if (gone[i]) s[i] = null; });
       marks = all.filter((m) => group(m.i) <= g && !gone[m.i]); rods = bars.filter((m) => group(m.i) <= g && !gone[m.i]);
       const now = items.map((_, i) => i).filter((i) => group(i) === g).sort((a, b) => items[a].marks[0].x - items[b].marks[0].x || items[a].marks[0].y - items[b].marks[0].y || a - b);
-      if (keep && g === 0) for (const i of now) if (keep[i]) { const o = option(i, Math.min(frame.w - GAP - items[i].w, Math.max(GAP, keep[i].x)), Math.min(frame.h - GAP - items[i].h, Math.max(GAP, keep[i].y))); if (o && !s.some((p) => p && clash(o, p))) s[i] = o; } // 図の外に出る枠は、縁まで寄せるだけにする
+      if (keep && g === 0) for (const i of now) if (keep[i]) s[i] = option(i, Math.min(frame.w - GAP - items[i].w, Math.max(GAP, keep[i].x)), Math.min(frame.h - GAP - items[i].h, Math.max(GAP, keep[i].y))); // 図の外に出る枠は、縁まで寄せるだけにする
       // 新しい印を隠してしまう前の枠だけは、置き直す
       const queue = now.filter((i) => !s[i]); for (let i = 0; i < s.length; i++) if (group(i) < g && s[i] && !option(i, s[i].r.x, s[i].r.y)) { s[i] = null; queue.push(i); }
       let low = Infinity, kept = null;
@@ -120,7 +120,7 @@ const Layout = (() => {
       if (total() > low) s.splice(0, s.length, ...kept); // 終わらなければ、途中でいちばん良かった配置に戻す
       if (!quick && s.some((p, i) => !p && !gone[i] && group(i) <= g)) squeeze(g);
       // 仕上げ: どけ合いの後に空いた、もっと良い所へ寄せる
-      for (let round = 0; round < 3; round++) for (const i of now) { const was = s[i]; if (was && keep?.[i] && g === 0 && was.r.x === keep[i].x && was.r.y === keep[i].y) continue; s[i] = null; const { pick } = choose(i, !was, g, false); s[i] = pick && (!was || pick.cost < was.cost) ? pick : was; }
+      for (let round = 0; round < 3; round++) for (const i of now) { const was = s[i]; if (was && keep?.[i] && g === 0) continue; s[i] = null; const { pick } = choose(i, !was, g, false); s[i] = pick && (!was || pick.cost < was.cost) ? pick : was; }
     }
     return { boxes: s.map((p) => p && p.r), missing: s.flatMap((p, i) => (p ? [] : [i])), score: total() };
   }

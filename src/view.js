@@ -5,9 +5,9 @@ const View = (() => {
   const lift = (scale) => (scale >= 500000 ? 4 : scale >= 150000 ? 3 : scale >= 50000 ? 2 : 1);
 
   // relief: 立体にするときに足す { height, shade }
-  function create(box, frame, photo, relief) {
-    const map = new maplibregl.Map({ container: box, style: relief.style(frame, photo), center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: relief.floor(frame, photo), maxZoom: 18, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, boxZoom: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
-    map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); let k = 0, solid = null, posing = false, worn = frame; const kind = (f) => { const s = relief.sheet(f, photo); return s.tiles[0] + s.tileSize; };
+  function create(box, frame, style, relief) {
+    const map = new maplibregl.Map({ container: box, style, center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: 1, attributionControl: false, interactive: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
+    const times = lift(frame.scale); let k = 0, solid = null;
     const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
     const until = (name, limit) => new Promise((done) => { let t; const over = () => (document.hidden ? wait() : done(false)), wait = () => { t = setTimeout(over, limit); }; wait(); map.once(name, () => { clearTimeout(t); done(true); }); }); // 裏にある間は、時間切れにしない
     // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
@@ -28,11 +28,11 @@ const View = (() => {
     // turn: 立体のときの向き（度）。図に戻ると必ず北が上になる
     function pose(next, turn = 0) {
       k = next;
-      if (k > 0 && !map.terrain) map.setTerrain({ source: 'dem', exaggeration: lift(frame.scale) * k });
-      if (map.terrain) map.terrain.exaggeration = lift(frame.scale) * k;
+      if (k > 0 && !map.terrain) map.setTerrain({ source: 'dem', exaggeration: times * k });
+      if (map.terrain) map.terrain.exaggeration = times * k;
       if (k > 0) map.setPaintProperty('shade', 'hillshade-exaggeration', 0.3 * k);
       if (k > 0) map.setLayoutProperty('shade', 'visibility', 'visible');
-      posing = true; map.jumpTo({ center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom - BACK * k, pitch: PITCH * k, bearing: turn * k }); posing = false;
+      map.jumpTo({ center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom - BACK * k, pitch: PITCH * k, bearing: turn * k });
     }
     // 図に戻ったら立体の部品を外し、開いたときと同じ絵にする
     function rest() { if (map.terrain) map.setTerrain(null); if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none'); }
@@ -45,14 +45,7 @@ const View = (() => {
     }
     // 立体のあいだ、地図が描かれるたびに呼ぶ。標高は後から届くので、印はそのつど合わせる
     const follow = (f) => map.on('render', () => { if (k > 0) f(); });
-    // 担当者が図を動かすたびに呼ぶ
-    const roam = (f) => map.on('move', () => { if (!posing && k === 0) f(); });
-    // 指や輪で動かせるようにするか
-    const free = (on) => { for (const h of ['scrollZoom', 'dragPan', 'touchZoomRotate', 'doubleClickZoom', 'keyboard']) map[h][on ? 'enable' : 'disable'](); if (on) { map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); } };
-    const look = (next) => { frame = next; };
-    // 下敷きは縮尺で変わる(標準地図と淡色地図、写真のタイルの細かさ)。worn: いま敷いている物を決めたときの図
-    function resheet() { const old = worn; worn = frame; if (kind(old) === kind(frame)) return; const above = map.getStyle().layers[1]?.id; map.removeLayer('sheet'); map.removeSource('sheet'); map.addSource('sheet', relief.sheet(frame, photo)); map.addLayer(relief.SHEET, above); }
-    return { map, get times() { return lift(frame.scale); }, roam, free, look, resheet, get worn() { return worn; }, get torn() { return faults.filter((f) => f.source === 'sheet').length; }, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
+    return { map, times, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();
