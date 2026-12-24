@@ -27,7 +27,9 @@ if (Math.min(screen.width, screen.height) < 640 && location.hash) {
 </div>
 <div id="page" hidden></div>
 <noscript><style>#boot { display: none; }</style>この図を見るには JavaScript が必要です。</noscript>
-<script>/*VENDOR_JS*/</script>
-<script>/*PARTS*/</script>
+<script type="text/plain" id="worker">/*VENDOR_WORKER*/</script>
+<script type="module">/*VENDOR_MAP*/</script>
+<script type="module">/*VENDOR_JS*/</script>
+<script type="module">/*PARTS*/</script>
 </body>
 </html>

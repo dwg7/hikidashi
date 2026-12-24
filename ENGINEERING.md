@@ -49,7 +49,7 @@ flowchart LR
 | 技術 | 使う所 | 使い方 |
 |---|---|---|
 | 素の JavaScript、CSS、HTML | 全部 | フレームワーク、型、変換はなし。`src/` は合わせて約 113KB |
-| MapLibre GL JS 5.24.1 | `view.js` `base.js` | 地形図、写真、標高を WebGL で描く。`vendor/` に置いて埋め込む |
+| MapLibre GL JS 6.23.1 | `view.js` `base.js` | 地形図、写真、標高を WebGL2 で描く。`vendor/` に置いて埋め込む |
 | maplibre-gl-scale-denominator-control、maplibre-gl-scale-hash | `rule.js` | 縮尺のボタンと、キリのよい縮尺への切り替え。手を加えずに埋め込む |
 | SVG | `lead.js` | 印、引き出し線、枠、凡例、位置図。地図の上に重ねる |
 | Canvas 2D | `base.js` `lead.js` | 地形図の色を読む。文字の幅を測る。位置図を一枚にまとめる |
@@ -62,11 +62,11 @@ flowchart LR
 
 ### 取り込んだコードと、書いたコード
 
-外から取り込んで配っているコードは、`vendor/` にある三つだけです。どれも手を加えていません。
+外から取り込んで配っているコードは、`vendor/` にある三つだけです。`vendor/` には、配られている物をそのまま置いています。MapLibre だけは、組み立てるときに `build.js` が末尾をつなぎ替えます(下の「MapLibre の版」)。
 
 | 取り込んだもの | 版 | ライセンス |
 |---|---|---|
-| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js)(JavaScript と CSS) | 5.24.1 | BSD-3-Clause |
+| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js)(JavaScript 二つと CSS) | 6.23.1 | BSD-3-Clause |
 | [maplibre-gl-scale-denominator-control](https://github.com/hfu/maplibre-gl-scale-denominator-control) | `f3dd909` | CC0-1.0 |
 | [maplibre-gl-scale-hash](https://github.com/hfu/maplibre-gl-scale-hash)(上の部品が使う、縮尺の計算) | `dd2defe` | CC0-1.0 |
 
@@ -76,16 +76,20 @@ flowchart LR
 
 ### MapLibre の版
 
-いまは 5系統(5.24.1)です。6系統へは、段階的に移す方針です。6系統で動くかは、まだ確かめていません。
+いまは 6系統(6.23.1)です。5系統(5.24.1)から移したとき、変えたのは次の所です。6系統の変更点は、[公式の移行案内](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/)にあります。
 
-5系統を選んだ理由の記録はありません。次の表は、いまの作りを後から見直してわかった、差し替えるだけでは移れない所です。6系統の変更点は、[公式の移行案内](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/)によります。
-
-| いまの作り | 6系統で変わること |
+| 6系統で変わったこと | いまの作り |
 |---|---|
-| MapLibre を普通の `<script>` に埋め込み、`maplibregl` という名前で使う | ES モジュールだけになる。`build.js` のつなぎ方と、名前の渡し方を変える |
-| ワーカー(裏で動く処理)も同じファイルに入っていて、CSP は `worker-src blob:` だけを許す | ワーカーが別のファイルになる。一枚の HTML に収める方法と、CSP を見直す |
-| 縮尺の部品も、普通の `<script>` 用の形で埋め込んでいる | 6系統の地図につないで動くかを確かめる |
-| 高さの強調を `map.terrain.exaggeration` に直接書いている | 案内に記載がない。動くかを確かめ、公開された `setTerrain` に替えることも考える |
+| ES モジュールだけになった | `<script type="module">` に埋め込む。`build.js` の `bridge` が書き出しの一覧を読み、部品が使う `maplibregl` という名前につなぐ |
+| ワーカー(裏で動く処理)が別のファイルになった | 文字として HTML に入れ、`base.js` の `serve` が `blob:` の住所にして渡す。CSP は `worker-src blob:` のまま |
+| WebGL2 が必須になった | 使えないブラウザでは、理由を出して止める。本体の文法を読めない古いブラウザでも、同じように止める |
+| 高さの強調を `map.terrain.exaggeration` に直接書くと、地面だけが変わり、印の高さが古いまま残る | `view.js` の `pose` が、公開された `setTerrain` で渡す |
+
+ワーカーは、モジュールではなく、ただのスクリプトとして動かします。モジュールにすると、ファイルを直接開いたとき(`file://`)に MapLibre が `data:` で読もうとし、CSP に止められるからです。そのために `build.js` の `plain` が末尾の `export` を外し、`serve` が住所の終わりに、MapLibre への印として `.cjs` を付けます。
+
+縮尺の部品二つは、変えずに6系統で動きます。
+
+版を上げるときは、npm の `maplibre-gl` の `dist/` から `maplibre-gl.mjs`、`maplibre-gl-worker.mjs`、`maplibre-gl.css` を `vendor/` に写します。末尾の形が変わっていれば、`build.js` が止まります。
 
 ## 3. 原理
 
@@ -132,13 +136,15 @@ flowchart LR
 
 ### 一枚の HTML になるまで
 
-`node build.js` が、`src/index.html` の中の四つの目印を、ファイルの中身で置き換えます。
+`node build.js` が、`src/index.html` の中の六つの目印を、ファイルの中身で置き換えます。
 
 | 目印 | 入るもの |
 |---|---|
 | `/*VENDOR_CSS*/` | `vendor/maplibre-gl.css` |
 | `/*CSS*/` | `src/style.css` |
-| `/*VENDOR_JS*/` | `vendor/` の JavaScript 三つ |
+| `/*VENDOR_WORKER*/` | `vendor/maplibre-gl-worker.mjs`。`export` を外す |
+| `/*VENDOR_MAP*/` | `vendor/maplibre-gl.mjs`。`maplibregl` という名前を足す |
+| `/*VENDOR_JS*/` | `vendor/` の縮尺の部品二つ |
 | `/*PARTS*/` | `src/` の部品 13 個。`PARTS` の順につなぐ |
 
 部品は、ほぼ同じ形をしています。関数で包んで、外から見える名前を一つだけ作ります。画面に触らない部品は、Node の試験から読めるよう、最後の行で `module.exports` にも渡します。`base.js`、`view.js`、`lead.js`、`rule.js` はブラウザ専用なので、この行がありません。
@@ -153,7 +159,7 @@ if (typeof module !== 'undefined') module.exports = Frame;
 
 `import` はありません。ブラウザでは、後の部品が、前の部品を `Frame` や `Layout` という名前で直接呼びます(Node では `require` に切り替えます)。そのため、`PARTS` の順番に意味があります。例外は `pulse.js` と `app.js` で、名前を作らず、読み込まれるとすぐ動きます。
 
-できるのは約 1.25MB の `dist/index.html` です。その 85% は MapLibre です。`test/links.js` からは、試すリンク集の `dist/test-links/index.html` もできます。
+できるのは約 1.74MB の `dist/index.html` です。その約 9割は MapLibre です。`test/links.js` からは、試すリンク集の `dist/test-links/index.html` もできます。
 
 ### 直してから公開するまで
 
@@ -512,10 +518,10 @@ MapLibre に画像を直接取らせず、`addProtocol` で作った `sheet://` 
 
 ### つまずきやすい所
 
-- **MapLibre を上げるとき**: `view.js` は、高さの強調を `map.terrain.exaggeration` に直接書いています。公開された使い方ではないので、版を上げると動かなくなるかもしれません。5系統の中で上げるときも、立体の試験を必ず通してください。6系統については [2章](#maplibre-の版)にあります。
+- **MapLibre を上げるとき**: 手順は [2章](#maplibre-の版)にあります。`map.terrain` に直接書かないでください。描く地面は動くのに、印の高さだけが古いまま残ります。立体の試験を必ず通してください。
 - **縮尺の部品と `#`**: この部品は、見ている所を `#` の後ろに書き込みますが、そこには図の中身があります。`rule.js` の `facade` が、書き込みを受けるだけの偽の窓を渡して、リンクを守っています。外すと、リンクの中身が消えます。
 - **古い Safari**: `intent.js` の正規表現は後読み(`(?<=`)を使います。Safari 16.4 より前では、文法の誤りになり、ページ全体が動きません。
-- **閉じタグ**: 部品の中に `</script` や `</style` と書くと、`build.js` が止まります。HTML が途中で切れるのを防ぐためです。
+- **閉じタグ**: 部品の中に `</script`、`</style`、`<!--` と書くと、`build.js` が止まります。HTML が途中で切れるのを防ぐためです。
 - **色と配置**: `weight` は標準地図の色に合わせた値です。画面の試験は一色の画像を使うので、ここを変えても試験では気づけません。
 
 ## 13. ほかで使うとき
@@ -543,7 +549,7 @@ const end = Layout.near(items[0].marks[0], boxes[0]); // 線が枠に着く点
 
 確かめたこと
 
-- 自動の試験 58 件が通る。27 件は、書式の読み取り、縮尺、配置の決まり、直しで動かないこと。31 件は仮の背景のブラウザで、窓の変更、印刷、地形図の欠け、標高の停止、広すぎる範囲などを見ている(`playwright-core` と Chrome がなければ飛ばす)。
+- 自動の試験 61 件が通る。27 件は、書式の読み取り、縮尺、配置の決まり、直しで動かないこと。34 件は仮の背景のブラウザで、窓の変更、印刷、地形図の欠け、標高の停止、広すぎる範囲などを見ている(`playwright-core` と Chrome がなければ飛ばす)。
 - 能登の例(18件と2件)を、本物の地形図の上で開いた。18件は立体も見た。例の座標は、目で合わせた試験用の仮の値。
 - 仮の背景のブラウザで、同じリンクを二度開くと同じ配置になる。通信先は上の二つだけで、`#` の後ろは送られない。
 

@@ -103,5 +103,5 @@ lead.js は、枠と線の端を求めるために layout.js の関数を一つ�
 
 - 地図と写真: 国土地理院 地理院タイル。図の下に、使ったものの出典を出す。
 - 標高: 国土地理院のデータを加工した mapterhorn-japan-bridge。
-- 地図の表示: MapLibre GL JS（BSD-3-Clause、`vendor/maplibre-LICENSE.txt`）。
+- 地図の表示: MapLibre GL JS 6.23.1（BSD-3-Clause、`vendor/maplibre-LICENSE.txt`）。
 - 縮尺の表示と切り替え: [maplibre-gl-scale-denominator-control](https://github.com/hfu/maplibre-gl-scale-denominator-control) f3dd909 と [maplibre-gl-scale-hash](https://github.com/hfu/maplibre-gl-scale-hash) dd2defe（どちらも CC0-1.0、`vendor/scale-denominator-LICENSE.txt`）。

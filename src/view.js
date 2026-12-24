@@ -29,14 +29,15 @@ const View = (() => {
     // turn: 立体のときの向き（度）。図に戻ると必ず北が上になる
     function pose(next, turn = 0) {
       k = next;
-      if (k > 0 && !map.terrain) map.setTerrain({ source: 'dem', exaggeration: lift(frame.scale) * k });
-      if (map.terrain) map.terrain.exaggeration = lift(frame.scale) * k;
+      // 強調は setTerrain で渡し直す。map.terrain に直接書くと、描く地面だけが変わり、印の高さ (project) が古いまま残る
+      const tall = lift(frame.scale) * k, land = map.getTerrain();
+      if (land ? land.exaggeration !== tall : k > 0) map.setTerrain({ source: 'dem', exaggeration: tall });
       if (k > 0) map.setPaintProperty('shade', 'hillshade-exaggeration', 0.3 * k);
       if (k > 0) map.setLayoutProperty('shade', 'visibility', 'visible');
       posing = true; map.jumpTo({ center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom - BACK * k, pitch: PITCH * k, bearing: turn * k }); posing = false;
     }
     // 図に戻ったら立体の部品を外し、開いたときと同じ絵にする
-    function rest() { if (map.terrain) map.setTerrain(null); if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none'); }
+    function rest() { if (map.getTerrain()) map.setTerrain(null); if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none'); }
     const spot = (p) => { if (k === 0) return frame.toScreen(p); const q = map.project([p.lon, p.lat]); return { x: q.x, y: q.y }; };
     // 立体で、印が山の陰に入っているか
     function hidden(p) {

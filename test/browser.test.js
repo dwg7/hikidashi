@@ -18,10 +18,10 @@ before(async () => { if (!skip) chrome = await chromium.launch({ executablePath:
 after(() => chrome?.close());
 
 // sheet, height: 配信元の振る舞い。(z, x, y, 何回目) から HTTP の番号を返す
-async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null, before = null } = {}) {
+async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null, before = null, html = HTML } = {}) {
   const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] }, ...(phone && { screen: phone, isMobile: true, hasTouch: true }) }), seen = {}; if (before) await page.addInitScript(before);
   await page.route('**/*', (route) => {
-    const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: HTML });
+    const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
     const n = seen[url] = (seen[url] ?? 0) + 1, [z, x, y] = url.replace(/\.\w+$/, '').split('/').slice(-3).map(Number), high = url.includes('mapterhorn'), status = (high ? height : sheet)(z, x, y, n);
     route.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, contentType: 'image/png', body: status === 200 ? (high ? land : MAP) : '' });
   });
@@ -86,6 +86,16 @@ test('重なる印を離して描き、図の下に書く', opts, async () => {
 test('標高の高い土地でも、立体の印が地面の点に合う', opts, async () => {
   const p = await open(HEAD + ROWS, { land: png(512, [131, 132, 0]) }); await p.evaluate(() => core.raise(0.5)); await p.waitForTimeout(1500);
   a.equal(await p.evaluate(() => core.k), 1); a.ok(await drift(p) < 1.5, String(await drift(p))); await p.close();
+});
+test('立体の印の高さに、描く地面と同じ強調がかかる', opts, async () => {
+  const p = await open(HEAD + ROWS); await p.evaluate(() => core.raise(0.2)); await p.waitForTimeout(1000);
+  const [high, times] = await p.evaluate(() => { const q = core.want.items[0].points[0]; return [core.view.map.queryTerrainElevation([q.lon, q.lat]), core.view.times]; }); a.ok(times > 1); a.ok(Math.abs(high - 256 * times) < 1, `${high} と ${256 * times}`); await p.close();
+});
+test('WebGL2 が使えないブラウザでは、理由を出して止める', opts, async () => {
+  const p = await open(HEAD + ROWS, { before: () => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...v) { return kind === 'webgl2' ? null : get.call(this, kind, ...v); }; } }); a.match(await said(p), /WebGL2）が使えません/); await p.close();
+});
+test('地図の部品を読めない古いブラウザでは、理由を出して止める', opts, async () => {
+  const p = await open(HEAD + ROWS, { html: String(HTML).replace('<script type="module">', '<script type="module">@;') }); a.match(await said(p), /ブラウザは古く/); await p.close();
 });
 test('印刷とPDFでは、図全体が紙一枚に収まる', opts, async () => {
   const p = await open(HEAD + ROWS, { size: [1600, 900] });
