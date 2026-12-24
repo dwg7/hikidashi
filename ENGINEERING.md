@@ -200,10 +200,10 @@ flowchart LR
 
 ## 6. 直すとき
 
-`src/` を直し、`node --test` を通し、`node build.js` で `dist/index.html` を作り、最上位の `index.html` に写します。最上位の `index.html` を手で直してはいけません。
+`src/` を直し、`node build.js` で `dist/` の二つのページを作り、`node --test` を通してから、最上位の `index.html` と `test-links/index.html` に写します。画面の試験は `dist/index.html` を開くので、必ず先に作ります。最上位の二つを手で直してはいけません。
 
 ```
-node --test && node build.js && cp dist/index.html index.html
+node build.js && node --test && cp dist/index.html index.html && cp dist/test-links/index.html test-links/index.html
 ```
 
 部品は ES モジュールではありません。`build.js` の `PARTS` の順につないで、一つの `<script>` に入れます。部品を足すときは `PARTS` にも足します。
@@ -251,7 +251,7 @@ const end = Layout.near(items[0].marks[0], boxes[0]); // 線が枠に着く点
 
 確かめたこと
 
-- 自動の試験 59 件が通る。27 件は、書式の読み取り、縮尺、配置の決まり、直しで動かないこと。32 件は仮の背景のブラウザで、窓の変更、印刷、地形図の欠け、標高の停止、広すぎる範囲などを見ている(`playwright-core` と Chrome がなければ飛ばす)。
+- 自動の試験 58 件が通る。27 件は、書式の読み取り、縮尺、配置の決まり、直しで動かないこと。31 件は仮の背景のブラウザで、窓の変更、印刷、地形図の欠け、標高の停止、広すぎる範囲などを見ている(`playwright-core` と Chrome がなければ飛ばす)。
 - 能登の例(18件と2件)を、本物の地形図の上で開いた。18件は立体も見た。例の座標は、目で合わせた試験用の仮の値。
 - 仮の背景のブラウザで、同じリンクを二度開くと同じ配置になる。通信先は上の二つだけで、`#` の後ろは送られない。
 
