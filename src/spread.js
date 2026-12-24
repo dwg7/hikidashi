@@ -18,6 +18,8 @@ const Spread = (() => {
     }
     return items.map((_, i) => all.filter((m) => m.i === i).map(({ x, y }) => ({ x, y })));
   }
-  return { apart };
+  // 二つの印を半分ずつ離したときより大きく動いたか。動いた印には、本当の位置を添える
+  const far = (p, q, least) => Math.hypot(p.x - q.x, p.y - q.y) > 0.6 * least;
+  return { apart, far };
 })();
 if (typeof module !== 'undefined') module.exports = Spread;

@@ -17,10 +17,11 @@ const Layout = (() => {
   const inkOf = (ink, r) => { if (!ink) return 0; const c = (v, n) => Math.max(0, Math.min(n, Math.round(v / ink.step))), w = ink.cols + 1; const x0 = c(r.x, ink.cols), x1 = c(r.x + r.w, ink.cols), y0 = c(r.y, ink.rows), y1 = c(r.y + r.h, ink.rows); return ink.sum[y1 * w + x1] - ink.sum[y0 * w + x1] - ink.sum[y1 * w + x0] + ink.sum[y0 * w + x0]; };
 
   // items: [{ marks: [{x,y}], w, h, group }]  frame: { w, h }  fixed: [{x,y,w,h}]  upright: 立体用。枠を印の真上に立てる
+  // avoid: [{x,y,w,h}] 枠では隠さないが、線は通ってよい小さな物
   // tight: 件数が多く文字を小さくした図。間を詰める  quick: 混んでいても詰め直さない（縮尺や中心の見当を付けるとき）
   // keep: 前の図の枠。置ける限り、そのままの所に置く
   // group: 0 から始まる追加の回。後の回の枠は、前の回の枠をなるべく動かさずに置く
-  function solve(items, frame, { fixed = [], ink = null, upright = false, tight = false, quick = false, keep = null } = {}) {
+  function solve(items, frame, { fixed = [], avoid = [], ink = null, upright = false, tight = false, quick = false, keep = null } = {}) {
     const { GAP, STEP, CLEAR, THIN } = tight ? TIGHT : LOOSE;
     const diag = Math.hypot(frame.w, frame.h), group = (i) => items[i].group ?? 0, s = items.map(() => null), tried = items.map(() => 0);
     const gone = items.map(() => false);
@@ -31,12 +32,14 @@ const Layout = (() => {
     function option(i, x, y) {
       const it = items[i], r = { x, y, w: it.w, h: it.h };
       if (x < GAP || y < GAP || x + it.w > frame.w - GAP || y + it.h > frame.h - GAP) return null;
-      if (fixed.some((f) => hit(r, f, GAP)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
+      if (fixed.some((f) => hit(r, f, GAP)) || avoid.some((f) => hit(r, f)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
       const lines = it.marks.map((m) => [m, near(m, r)]);
       if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
-      return { r, lines, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
+      // 枠と線をすべて囲む範囲。離れた二つを早く見分けるため
+      let x0 = x, y0 = y, x1 = x + it.w, y1 = y + it.h; for (const m of it.marks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y); }
+      return { r, lines, x0, y0, x1, y1, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
     }
     const total = () => s.reduce((v, p) => v + (p ? p.cost : 1000), 0);
     let memo = {};
@@ -48,7 +51,7 @@ const Layout = (() => {
       for (let y = from(m.y - reach - it.h); y + it.h <= frame.h - GAP && y <= m.y + reach; y += STEP) for (let x = from(m.x - reach - it.w); x + it.w <= frame.w - GAP && x <= m.x + reach; x += STEP) { const o = option(i, x, y); if (o) out.push(o); }
       return (memo[key] = out.sort((a, b) => a.cost - b.cost || a.r.y - b.r.y || a.r.x - b.r.x));
     }
-    const clash = (p, q) => hit(p.r, q.r, GAP) || p.lines.some(([a, b]) => through(a, b, q.r) || q.lines.some(([c, d]) => cross(a, b, c, d))) || q.lines.some(([a, b]) => through(a, b, p.r));
+    const clash = (p, q) => p.x0 <= q.x1 + GAP && q.x0 <= p.x1 + GAP && p.y0 <= q.y1 + GAP && q.y0 <= p.y1 + GAP && (hit(p.r, q.r, GAP) || p.lines.some(([a, b]) => through(a, b, q.r) || q.lines.some(([c, d]) => cross(a, b, c, d))) || q.lines.some(([a, b]) => through(a, b, p.r)));
 
     // いちばん良い所。ほかの枠をどけるほうが得なら、どける枠も返す。何度もどけられた枠と、前の回の枠は、どけにくくする
     function choose(i, wide, g, push) {

@@ -124,8 +124,8 @@ return maplibregl$1;
 const Intent = (() => {
   // 種類の言葉の後ろに打ち消しが続くと、印の意味が逆になる: 「通行止め解除」「孤立なし」
   // 予定や見込みはまだ続いているので通す。「う回路なし」のように、別のことの「なし」も通す
-  const YET = '(?!予定|見込|見通|まで|未|時期|時刻|目標|目途|めど|後|は|の|に向|なし|され(?:て(?:い)?ない|ず)|せず|でき)';
-  const UNDONE = new RegExp(`^(解除|解消)|(通行止め|通行可能|片側通行|孤立)(.*(解除|解消|終了)${YET}|([^(、。]{0,8}|\\()(なし|無し))`);
+  const YET = '(?!予定|見込|見通|まで|未|時期|時刻|目標|目途|めど|後|は(?!完了|済)|の|に向|なし|され(?:て(?:い)?ない|ず)|せず|でき)';
+  const UNDONE = new RegExp(`^(解除|解消)|(通行止め|通行可能|片側通行|孤立)(.*(解除|解消|終了)${YET}|.*(→|⇒|->|から(通行可|片側))|([^(、。]{0,8}|\\()(なし|無し))`);
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
   const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
@@ -277,7 +277,9 @@ const Spread = (() => {
     }
     return items.map((_, i) => all.filter((m) => m.i === i).map(({ x, y }) => ({ x, y })));
   }
-  return { apart };
+  // 二つの印を半分ずつ離したときより大きく動いたか。動いた印には、本当の位置を添える
+  const far = (p, q, least) => Math.hypot(p.x - q.x, p.y - q.y) > 0.6 * least;
+  return { apart, far };
 })();
 if (typeof module !== 'undefined') module.exports = Spread;
 
@@ -300,10 +302,11 @@ const Layout = (() => {
   const inkOf = (ink, r) => { if (!ink) return 0; const c = (v, n) => Math.max(0, Math.min(n, Math.round(v / ink.step))), w = ink.cols + 1; const x0 = c(r.x, ink.cols), x1 = c(r.x + r.w, ink.cols), y0 = c(r.y, ink.rows), y1 = c(r.y + r.h, ink.rows); return ink.sum[y1 * w + x1] - ink.sum[y0 * w + x1] - ink.sum[y1 * w + x0] + ink.sum[y0 * w + x0]; };
 
   // items: [{ marks: [{x,y}], w, h, group }]  frame: { w, h }  fixed: [{x,y,w,h}]  upright: 立体用。枠を印の真上に立てる
+  // avoid: [{x,y,w,h}] 枠では隠さないが、線は通ってよい小さな物
   // tight: 件数が多く文字を小さくした図。間を詰める  quick: 混んでいても詰め直さない（縮尺や中心の見当を付けるとき）
   // keep: 前の図の枠。置ける限り、そのままの所に置く
   // group: 0 から始まる追加の回。後の回の枠は、前の回の枠をなるべく動かさずに置く
-  function solve(items, frame, { fixed = [], ink = null, upright = false, tight = false, quick = false, keep = null } = {}) {
+  function solve(items, frame, { fixed = [], avoid = [], ink = null, upright = false, tight = false, quick = false, keep = null } = {}) {
     const { GAP, STEP, CLEAR, THIN } = tight ? TIGHT : LOOSE;
     const diag = Math.hypot(frame.w, frame.h), group = (i) => items[i].group ?? 0, s = items.map(() => null), tried = items.map(() => 0);
     const gone = items.map(() => false);
@@ -314,12 +317,14 @@ const Layout = (() => {
     function option(i, x, y) {
       const it = items[i], r = { x, y, w: it.w, h: it.h };
       if (x < GAP || y < GAP || x + it.w > frame.w - GAP || y + it.h > frame.h - GAP) return null;
-      if (fixed.some((f) => hit(r, f, GAP)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
+      if (fixed.some((f) => hit(r, f, GAP)) || avoid.some((f) => hit(r, f)) || marks.some((m) => m.x > x - CLEAR && m.x < x + it.w + CLEAR && m.y > y - CLEAR && m.y < y + it.h + CLEAR)) return null;
       const lines = it.marks.map((m) => [m, near(m, r)]);
       if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
-      return { r, lines, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
+      // 枠と線をすべて囲む範囲。離れた二つを早く見分けるため
+      let x0 = x, y0 = y, x1 = x + it.w, y1 = y + it.h; for (const m of it.marks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y); }
+      return { r, lines, x0, y0, x1, y1, cost: 22 * (mean(([a, b]) => Math.hypot(a.x - b.x, a.y - b.y)) + lean) / diag + 6 * inkOf(ink, r) / (it.w * it.h) * (ink ? ink.step ** 2 : 1) };
     }
     const total = () => s.reduce((v, p) => v + (p ? p.cost : 1000), 0);
     let memo = {};
@@ -331,7 +336,7 @@ const Layout = (() => {
       for (let y = from(m.y - reach - it.h); y + it.h <= frame.h - GAP && y <= m.y + reach; y += STEP) for (let x = from(m.x - reach - it.w); x + it.w <= frame.w - GAP && x <= m.x + reach; x += STEP) { const o = option(i, x, y); if (o) out.push(o); }
       return (memo[key] = out.sort((a, b) => a.cost - b.cost || a.r.y - b.r.y || a.r.x - b.r.x));
     }
-    const clash = (p, q) => hit(p.r, q.r, GAP) || p.lines.some(([a, b]) => through(a, b, q.r) || q.lines.some(([c, d]) => cross(a, b, c, d))) || q.lines.some(([a, b]) => through(a, b, p.r));
+    const clash = (p, q) => p.x0 <= q.x1 + GAP && q.x0 <= p.x1 + GAP && p.y0 <= q.y1 + GAP && q.y0 <= p.y1 + GAP && (hit(p.r, q.r, GAP) || p.lines.some(([a, b]) => through(a, b, q.r) || q.lines.some(([c, d]) => cross(a, b, c, d))) || q.lines.some(([a, b]) => through(a, b, p.r)));
 
     // いちばん良い所。ほかの枠をどけるほうが得なら、どける枠も返す。何度もどけられた枠と、前の回の枠は、どけにくくする
     function choose(i, wide, g, push) {
@@ -555,18 +560,20 @@ const Lead = (() => {
     const pad = font * 0.4, row = font * 1.28, R = Math.max(6, font * 0.5), pen = document.createElement('canvas').getContext('2d');
     const family = getComputedStyle(svg).fontFamily;
     const wide = (t, bold) => { pen.font = `${bold ? 700 : 600} ${font}px ${family}`; return pen.measureText(t).width; };
-    const lines = make('g'), signs = make('g'), boxes = make('g'); svg.replaceChildren(lines, signs, boxes);
+    const lines = make('g'), signs = make('g'), roots = make('g'), boxes = make('g'); svg.replaceChildren(lines, signs, roots, boxes);
     const parts = items.map((it) => {
       const color = LOOK[it.states[0].kind][0], indent = font * 1.15;
       const w = Math.ceil(Math.max(wide(it.name, true), ...it.states.map((s) => indent + wide(s.text))) + 2 * pad), h = Math.ceil(row * (1 + it.states.length) + 2 * pad - font * 0.28);
       const legs = it.points.map(() => { const back = make('line', { stroke: '#fff', 'stroke-width': 4.5 }), line = make('line', { stroke: color, 'stroke-width': 1.8 }); lines.append(back, line); return [back, line]; });
       const marks = it.points.map(() => { const m = sign(it.states[0].kind, R); signs.append(m); return m; });
+      // 大きく離した印の、本当の位置に置く小さな点と、印までの細い線
+      const ties = it.points.map(() => { const line = make('line', { stroke: color, 'stroke-width': 1 }), dot = make('circle', { r: 2.4, fill: color, stroke: '#fff', 'stroke-width': 1 }); lines.append(line); roots.append(dot); return [line, dot]; });
       const box = make('g'); box.append(make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }));
       box.append(make('text', { x: pad, y: pad + font * 0.86, 'font-weight': 700, 'font-size': font, fill: '#111' }, it.name));
       it.states.forEach((s, i) => { const y = pad + font * 0.86 + row * (i + 1), c = LOOK[s.kind][0], g = sign(s.kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); box.append(g, make('text', { x: pad + indent, y, 'font-weight': 600, 'font-size': font, fill: c }, s.text)); });
       boxes.append(box);
-      if (it.off) for (const e of [box, ...marks, ...legs.flat()]) e.remove();
-      return { w, h, legs, marks, box };
+      if (it.off) for (const e of [box, ...marks, ...legs.flat(), ...ties.flat()]) e.remove();
+      return { w, h, legs, marks, ties, box };
     });
     // 左上の四角書き。置いた場所を返す
     function stamp(text, nth = 0) {
@@ -577,12 +584,15 @@ const Lead = (() => {
     }
     // least（下で返す）: 二つの印を見分けられる、中心どうしの間隔
     // spots: 印の位置（件ごとの配列）  at: 枠の左上（置けなかった件は null）
-    function draw(spots, at, dim = () => false) {
+    // truth: 離す前の印の位置
+    function draw(spots, at, truth, dim = () => false) {
       parts.forEach((p, i) => {
         const b = at[i], show = b ? '' : 'none'; p.box.style.display = show;
         if (b) p.box.setAttribute('transform', `translate(${b.x.toFixed(1)} ${b.y.toFixed(1)})`);
         spots[i].forEach((s, j) => {
           p.marks[j].setAttribute('transform', `translate(${s.x.toFixed(1)} ${s.y.toFixed(1)})`); p.marks[j].style.opacity = dim(i, j) ? 0.35 : 1;
+          const q = truth[i][j], [tie, dot] = p.ties[j], apart = Spread.far(s, q, R * 1.8); tie.style.display = dot.style.display = apart ? '' : 'none';
+          if (apart) { dot.setAttribute('cx', q.x); dot.setAttribute('cy', q.y); tie.setAttribute('x1', q.x); tie.setAttribute('y1', q.y); tie.setAttribute('x2', s.x); tie.setAttribute('y2', s.y); }
           const to = b && Layout.near(s, { ...b, w: p.w, h: p.h });
           for (const l of p.legs[j]) { l.style.display = show; if (to) { l.setAttribute('x1', s.x); l.setAttribute('y1', s.y); l.setAttribute('x2', to.x); l.setAttribute('y2', to.y); } }
         });
@@ -614,7 +624,9 @@ async function compose(want, sizes, size, fixed, tight, least) {
   const base = Range.base(want.items), all = Range.marks(want.items);
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => fixed.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
-  const solve = (frame, group, options) => Layout.solve(spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group <= group ? [{ marks, ...sizes[i], group: want.items[i].group, off: want.items[i].off }] : [])), size, { fixed, tight, ...options });
+  // 大きく離した印の本当の位置も、枠で隠さない
+  const roots = (frame, group) => spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group > group ? [] : marks.flatMap((m, j) => { const q = frame.toScreen(want.items[i].points[j]); return Spread.far(m, q, least) ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; })));
+  const solve = (frame, group, options) => Layout.solve(spread(want.items, frame.toScreen, least).flatMap((marks, i) => (want.items[i].group <= group ? [{ marks, ...sizes[i], group: want.items[i].group, off: want.items[i].off }] : [])), size, { fixed, tight, avoid: roots(frame, group), ...options });
   let win = null;
   for (let step = 0; step < 2; step++) {
     const start = Range.start(want.items, size, step);
@@ -663,9 +675,9 @@ async function start() {
   const shown = want.items.filter((it) => !it.off);
   const short = Object.entries(ROADS).filter(([k]) => want.items.some((it) => it.name.includes(k))).map((v) => v.join(' '));
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
-  let nudged = false;
+  let nudged = false, tied = false;
   const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? '重なる印は、少し離して描いています。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（細い線の先の小さな点が、本当の位置）' : ''}。` : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
   // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
@@ -696,8 +708,9 @@ async function start() {
   try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
   const bar = Frame.bar(frame.metres, size.w * 0.2);
 
-  const place = (put) => spread(want.items, put, lead.least), home = place(frame.toScreen);
+  const place = (put) => spread(want.items, put, lead.least), home = place(frame.toScreen), truth = (put) => want.items.map((it) => it.points.map(put));
   nudged = want.items.some((it, i) => !it.off && it.points.some((p, j) => { const q = frame.toScreen(p), r = home[i][j]; return Math.hypot(q.x - r.x, q.y - r.y) > 1; }));
+  tied = want.items.some((it, i) => !it.off && it.points.some((p, j) => Spread.far(home[i][j], frame.toScreen(p), lead.least)));
   const spotsNow = () => (view.k === 0 ? home : place(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
   const flat = offsets(plan.boxes, home, plan.boxes);
@@ -711,10 +724,10 @@ async function start() {
   }
   function draw(dt) {
     const k = view.k, spots = spotsNow();
-    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes); }
+    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, truth(frame.toScreen)); }
     const pull = 1 - Math.exp(-dt / 0.3), mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
     held = (held ?? aim).map((h, i) => mix(h, aim[i], pull));
-    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), (i, j) => k > 0.9 && dim?.[i][j]);
+    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), (i, j) => k > 0.9 && dim?.[i][j]);
   }
   function legend() {
     const solid = view.k > 0;
@@ -739,7 +752,7 @@ async function start() {
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
 
-  lead.draw(home, plan.boxes); legend(); view.follow(() => draw(0));
+  lead.draw(home, plan.boxes, truth(frame.toScreen)); legend(); view.follow(() => draw(0));
   if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
   Base.check(); words(lost, photo, Base.credit(frame, photo)); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');
