@@ -110,7 +110,7 @@ return maplibregl$1;
 const Intent = (() => {
   const KINDS = ['通行止め', '通行可能', '片側通行', '孤立'];
   const JAPAN = { south: 20, north: 46, west: 122, east: 154 };
-  const MAX = 50, OTHER = 'その他';
+  const MAX = 50, OTHER = 'その他', STAMP = /^(訓練|試験)(\(.{1,20}\))?$/;
   const FLAGS = { 重要: 'key', 町名まで: 'coarse', 外す: 'off' };
 
   function parse(input) {
@@ -122,12 +122,13 @@ const Intent = (() => {
     const fail = (problem) => ({ text, problem });
     const [title, asof, source, ...rows] = text.split('/').map((v) => v.trim()).filter(Boolean);
     if ([title, asof, source].some((v) => !v || v.includes('@'))) return fail('はじめに、題名、時点、出どころの三つを書きます。');
+    if (source === '写真' || source === '追加' || STAMP.test(source)) return fail(`出どころがありません。三つ目が「${source}」になっています。`);
     if (!/\d/.test(asof)) return fail(`時点に日付がありません: ${asof}`);
     if (!rows.length) return fail('地点が一つも書かれていません。');
-    const items = [], split = (v) => v.split(':').map((x) => x.trim()).filter(Boolean); let group = 0, stamp = null, photo = false;
+    const items = [], split = (v) => v.split(':').map((x) => x.trim()).filter(Boolean); let group = 0, stamps = [], photo = false;
     for (const row of rows) {
       if (!row.includes('@')) {
-        if (row === '写真') photo = true; else if (row === '追加') group++; else if (/^(訓練|試験)(\(.{1,20}\))?$/.test(row)) stamp = row;
+        if (row === '写真') photo = true; else if (row === '追加') group++; else if (STAMP.test(row)) stamps = [...stamps.filter((v) => v.slice(0, 2) !== row.slice(0, 2)), row].sort((a, b) => b.startsWith('訓練') - a.startsWith('訓練')); // 訓練と試験は並べて出す。片方がもう片方を消さない
         else return fail(`「${row}」という頼みは、この地図では受けられません。`);
         continue;
       }
@@ -141,8 +142,9 @@ const Intent = (() => {
       items.push({ ...item, states: said });
     }
     if (!items.some((it) => !it.off)) return fail('地点が一つも残っていません。');
-    if (items.length > MAX) return fail(`地点が ${items.length} 件あります。${MAX} 件までに分けてください。`);
-    return { text, title, asof, source, items, stamp, photo };
+    const shown = items.filter((it) => !it.off).length;
+    if (shown > MAX) return fail(`地点が ${shown} 件あります。${MAX} 件までに分けてください。`);
+    return { text, title, asof, source, items, stamps, photo };
   }
   return { parse, KINDS };
 })();
@@ -423,9 +425,9 @@ const Lead = (() => {
       return { w, h, legs, marks, box };
     });
     // 左上の四角書き。置いた場所を返す
-    function stamp(text) {
+    function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
-      const r = { x: m, y: m, w: Math.ceil(pen.measureText(text).width + f), h: Math.ceil(f * 1.6) };
+      const h = Math.ceil(f * 1.6), r = { x: m, y: m + nth * (h + m), w: Math.ceil(pen.measureText(text).width + f), h };
       svg.append(make('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: '#fff', stroke: '#b3261e', 'stroke-width': f * 0.12 }), make('text', { x: r.x + f / 2, y: r.y + f * 1.16, 'font-size': f, 'font-weight': 700, fill: '#b3261e' }, text));
       return r;
     }
@@ -513,11 +515,12 @@ async function start() {
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   $('field').style.flex = `0 0 ${$('field').offsetHeight}px`;
   const size = { w: $('map').clientWidth, h: $('map').clientHeight };
-  const many = want.items.length > 20; let tight, lead, fixed, frame, plan;
+  const many = want.items.filter((it) => it.group === 0).length > 20; let tight, lead, fixed, frame, plan;
+  // 文字の大きさは初めの組の件数で決める。直しを重ねて行が増えても、変わらない
   // 幅 15cm で貼ると約 6 ポイント。件数が多い図と、そのままでは入りきらない図は約 5 ポイント
   for (tight of many ? [true] : [false, true]) {
     lead = Lead.create($('lead'), want.items, Math.max(tight ? 10 : 12, size.w * (tight ? 0.012 : 0.0142)));
-    fixed = want.stamp ? [lead.stamp(want.stamp)] : [];
+    fixed = want.stamps.map((text, i) => lead.stamp(text, i));
     await new Promise((r) => setTimeout(r, 30));
     ({ frame, plan } = await compose(want, lead.sizes, size, fixed, tight));
     if (!plan.missing.length) break;
