@@ -165,7 +165,7 @@ test('図を拡大、縮小、移動しても、印は地図に合い、縮尺�
 test('縮小すると、札は1行と凡例に、下敷きと出典は淡色地図に変わり、戻すと元に戻る', opts, async () => {
   const p = await open(HEAD + ROWS), kinds = () => p.evaluate(() => document.getElementById('plate')?.textContent ?? ''), first = await p.textContent('#lead');
   a.equal(await kinds(), ''); for (let i = 0; i < 4; i++) await p.evaluate(() => core.rule.step(-1)); await p.waitForTimeout(900);
-  a.match(await kinds(), /^全3件約?1\/[\d,]+\(幅15cmのとき\)凡例通行止め孤立$/); a.match(await p.textContent('#source'), /淡色地図/); a.ok(Object.keys(p.seen).some((u) => u.includes('/pale/'))); a.match(await p.textContent('#lead'), /孤立約30人/); a.equal((await p.textContent('#lead')).match(/通行止め/g).length, 1, '凡例にだけある');
+  a.match(await kinds(), /^全3件約?1\/[\d,]+\(幅15cmのとき\)凡例通行止め孤立$/); a.match(await p.textContent('#source'), /淡色地図。Shoreline data is derived from/); a.equal(await p.getAttribute('#source a', 'href'), 'https://maps.gsi.go.jp/development/ichiran.html'); a.ok(Object.keys(p.seen).some((u) => u.includes('/pale/'))); a.match(await p.textContent('#lead'), /孤立約30人/); a.equal((await p.textContent('#lead')).match(/通行止め/g).length, 1, '凡例にだけある');
   await p.evaluate(() => core.home()); a.equal(await p.textContent('#lead'), first); a.match(await p.textContent('#source'), /標準地図/); a.equal(await kinds(), ''); await p.close();
 });
 test('1行の札でも、二つ目からの状況は文字で残る', opts, async () => {
