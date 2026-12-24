@@ -745,6 +745,18 @@ function watch() {
   });
 }
 
+// 端末を回して読み直すと、前の拡大率が残り、図の一部しか映らないことがある。一度だけ全体が入る大きさに戻し、後は指で広げられるようにする
+function whole() {
+  const meta = document.querySelector('meta[name=viewport]'), wide = /^width=(\d+)$/.exec(meta.content)?.[1], eye = visualViewport; if (!wide || !eye) return;
+  let turns = 0;
+  const look = () => {
+    if (eye.width >= wide - 2) { meta.content = `width=${wide}, minimum-scale=0.1, maximum-scale=10`; return; }
+    const fit = (eye.scale * eye.width / wide).toFixed(4); meta.content = `width=${wide}, initial-scale=${fit}, minimum-scale=${fit}, maximum-scale=${fit}`;
+    if (turns++ < 10) setTimeout(look, 100); else meta.content = `width=${wide}, minimum-scale=0.1, maximum-scale=10`;
+  };
+  setTimeout(look, 100);
+}
+
 async function start() {
   const want = Intent.parse(location.href);
   if (want.empty) return page('届いた文字を、引き出し線の図にします', '生成AIが書いたリンクを開くだけで、地形図の上に図ができます。操作は要りません。');
@@ -763,7 +775,7 @@ async function start() {
   $('tail').textContent = 'リンクに書かれた文字を、そのまま図にしたものです。内容と位置の正しさは、このサイトでは確かめていません。';
   // 前の書き方のリンクは、途中で切れていても見分けられない
   if (!want.whole) { const last = want.items.at(-1); $('tail').classList.add('warn'); $('tail').textContent += `このリンクには、終わりの印「/以上」がありません。途中で切れていないか、件数と、最後の件「${last.name} ${last.states.map((s) => s.text).join('、')}」を確かめてください。`; }
-  watch();
+  watch(); whole();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
   words([], true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   const tall = (h) => { $('field').style.flex = `0 0 ${h}px`; $('field').style.height = `${h}px`; };

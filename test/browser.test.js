@@ -107,5 +107,9 @@ test('スマートフォンの横向きでは、題名から出典までが一�
   const r = await wide.evaluate(() => { const of = (id) => document.getElementById(id).getBoundingClientRect(); return { h: innerHeight, page: document.documentElement.scrollHeight, bottoms: ['field', 'source', 'tail'].map((id) => of(id).bottom), left: of('title').left > of('field').right, ratio: core.frame.size.w / core.frame.size.h }; });
   a.ok(r.page <= r.h + 1); a.ok(r.bottoms.every((v) => v <= r.h)); a.ok(r.left); a.ok(r.ratio < 2.2); a.ok(await drift(wide) < 1.5); await wide.close();
   const tall = await open(HEAD + ROWS, { size: [393, 672], phone: { width: 393, height: 852 } });
-  const f = await tall.evaluate(() => ({ ...core.frame.size, map: document.getElementById('map').clientHeight, missing: core.plan.missing.length })); a.ok(f.h <= 1.15 * f.w); a.equal(f.h, f.map); a.equal(f.missing, 0); a.ok(await drift(tall) < 1.5); await tall.close();
+  const f = await tall.evaluate(() => ({ ...core.frame.size, map: document.getElementById('map').clientHeight, missing: core.plan.missing.length })); a.ok(f.h <= 1.15 * f.w); a.equal(f.h, f.map); a.equal(f.missing, 0); a.ok(await drift(tall) < 1.5);
+  // 縦で開いてから横へ回しても、全体が映る。その後も指で広げられる
+  await tall.setViewportSize({ width: 724, height: 331 });
+  await tall.waitForFunction(() => window.core?.frame.size.w > 700 && document.querySelector('#map.ready') && Math.abs(visualViewport.width - innerWidth) < 3, null, { timeout: 45000 });
+  await tall.waitForTimeout(500); a.ok(await tall.evaluate(() => Math.abs(visualViewport.width - innerWidth) < 3 && !/maximum-scale=0/.test(document.querySelector('meta[name=viewport]').content))); await tall.close();
 });
