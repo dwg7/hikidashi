@@ -22,6 +22,33 @@ hikidashi が何を使い、どう作られているかを、コードを読む�
 
 `package.json` はありません。サーバーの処理、データベース、外から読み込むプログラムもありません。
 
+### 取り込んだコードと、書いたコード
+
+外から取り込んで配っているコードは、`vendor/` にある三つだけです。どれも手を加えていません。
+
+| 取り込んだもの | 版 | ライセンス |
+|---|---|---|
+| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js)(JavaScript と CSS) | 5.24.1 | BSD-3-Clause |
+| [maplibre-gl-scale-denominator-control](https://github.com/hfu/maplibre-gl-scale-denominator-control) | `f3dd909` | CC0-1.0 |
+| [maplibre-gl-scale-hash](https://github.com/hfu/maplibre-gl-scale-hash)(上の部品が使う、縮尺の計算) | `dd2defe` | CC0-1.0 |
+
+`src/`、`build.js`、`test/` は、このリポジトリのために書いたものです。書いたのは生成AIの Claude で、コミットの記録に残っています。
+
+地図の画像と標高はコードではなく、開くたびに配信元から取ります。`playwright-core` は画面の試験だけに使い、公開するページには入りません。
+
+### MapLibre の版
+
+いまは 5系統(5.24.1)です。6系統へは、段階的に移す方針です。6系統で動くかは、まだ確かめていません。
+
+5系統を選んだ理由の記録はありません。次の表は、いまの作りを後から見直してわかった、差し替えるだけでは移れない所です。6系統の変更点は、[公式の移行案内](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/)によります。
+
+| いまの作り | 6系統で変わること |
+|---|---|
+| MapLibre を普通の `<script>` に埋め込み、`maplibregl` という名前で使う | ES モジュールだけになる。`build.js` のつなぎ方と、名前の渡し方を変える |
+| ワーカー(裏で動く処理)も同じファイルに入っていて、CSP は `worker-src blob:` だけを許す | ワーカーが別のファイルになる。一枚の HTML に収める方法と、CSP を見直す |
+| 縮尺の部品も、普通の `<script>` 用の形で埋め込んでいる | 6系統の地図につないで動くかを確かめる |
+| 高さの強調を `map.terrain.exaggeration` に直接書いている | 案内に記載がない。動くかを確かめ、公開された `setTerrain` に替えることも考える |
+
 ## 2. 一枚の HTML になるまで
 
 `node build.js` が、`src/index.html` の中の四つの目印を、ファイルの中身で置き換えます。
@@ -268,7 +295,7 @@ console.log(frame.scale, want.items.map((it) => frame.toScreen(it.points[0])));
 
 ## 12. つまずきやすい所
 
-- **MapLibre を上げるとき**: `view.js` は、高さの強調を `map.terrain.exaggeration` に直接書いています。公開された使い方ではないので、版を上げると動かなくなるかもしれません。立体の試験を必ず通してください。
+- **MapLibre を上げるとき**: `view.js` は、高さの強調を `map.terrain.exaggeration` に直接書いています。公開された使い方ではないので、版を上げると動かなくなるかもしれません。5系統の中で上げるときも、立体の試験を必ず通してください。6系統については [1章](#maplibre-の版)にあります。
 - **縮尺の部品と `#`**: この部品は、`#` の後ろに位置を書き込みます。`rule.js` の `facade` が偽の窓を渡して受け流しています。外すと、リンクの中身が消えます。
 - **古い Safari**: `intent.js` の正規表現は後読み(`(?<=`)を使います。Safari 16.4 より前では、文法の誤りになり、ページ全体が動きません。
 - **閉じタグ**: 部品の中に `</script` や `</style` と書くと、`build.js` が止まります。HTML が途中で切れるのを防ぐためです。
