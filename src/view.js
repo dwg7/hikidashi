@@ -7,7 +7,7 @@ const View = (() => {
   // relief: 立体にするときに足す { height, shade }
   function create(box, frame, photo, relief) {
     const map = new maplibregl.Map({ container: box, style: relief.style(frame, photo), center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: relief.floor(frame, photo), maxZoom: 18, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, boxZoom: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
-    map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); let k = 0, solid = null, posing = false, grain = relief.sheet(frame, photo).tileSize;
+    map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); let k = 0, solid = null, posing = false, worn = frame; const kind = (f) => { const s = relief.sheet(f, photo); return s.tiles[0] + s.tileSize; };
     const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
     const until = (name, limit) => new Promise((done) => { let t; const over = () => (document.hidden ? wait() : done(false)), wait = () => { t = setTimeout(over, limit); }; wait(); map.once(name, () => { clearTimeout(t); done(true); }); }); // 裏にある間は、時間切れにしない
     // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
@@ -50,9 +50,9 @@ const View = (() => {
     // 指や輪で動かせるようにするか
     const free = (on) => { for (const h of ['scrollZoom', 'dragPan', 'touchZoomRotate', 'doubleClickZoom', 'keyboard']) map[h][on ? 'enable' : 'disable'](); if (on) { map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); } };
     const look = (next) => { frame = next; };
-    // 写真は、縮尺によって使うタイルの細かさが変わる
-    function resheet() { const s = relief.sheet(frame, photo); if (s.tileSize === grain) return; grain = s.tileSize; const above = map.getStyle().layers[1]?.id; map.removeLayer('sheet'); map.removeSource('sheet'); map.addSource('sheet', s); map.addLayer(relief.SHEET, above); }
-    return { map, get times() { return lift(frame.scale); }, roam, free, look, resheet, get torn() { return faults.filter((f) => f.source === 'sheet').length; }, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
+    // 下敷きは縮尺で変わる(標準地図と淡色地図、写真のタイルの細かさ)。worn: いま敷いている物を決めたときの図
+    function resheet() { const old = worn; worn = frame; if (kind(old) === kind(frame)) return; const above = map.getStyle().layers[1]?.id; map.removeLayer('sheet'); map.removeSource('sheet'); map.addSource('sheet', relief.sheet(frame, photo)); map.addLayer(relief.SHEET, above); }
+    return { map, get times() { return lift(frame.scale); }, roam, free, look, resheet, get worn() { return worn; }, get torn() { return faults.filter((f) => f.source === 'sheet').length; }, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();

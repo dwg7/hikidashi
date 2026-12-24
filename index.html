@@ -50,6 +50,7 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 #bar { display: block; text-align: center; border: 2px solid #111; border-top: 0; line-height: 1.3; }
 #scale { display: block; margin-top: 3px; }
 #words { flex: 1 1 300px; }
+#key { font-weight: 600; } #key .badge { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin: 0 .2em 0 .9em; } #key .badge:first-of-type { margin-left: .3em; }
 #note { font-weight: 600; }
 #source { color: #333; }
 /* 小さな画面の横向き: 左に図、右に題名と注記 */
@@ -78,7 +79,7 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 <div id="figure" hidden>
   <header><h1 id="title"></h1><p id="asof"></p></header>
   <div id="field"><div id="map"></div><svg id="lead"></svg><p id="wait" role="status">図を作っています</p><div id="tools"><button id="home" type="button" hidden>最初の図に戻す</button><button id="solid" type="button">立体で見る</button><span id="zoom"><button id="less" type="button" aria-label="縮小" title="縮小。キリのよい縮尺へ">−</button><button id="more" type="button" aria-label="拡大" title="拡大。キリのよい縮尺へ">＋</button></span></div></div>
-  <footer><div id="rule"><span id="bar"></span><span id="scale"></span></div><div id="words"><p id="note"></p><p id="source"></p></div></footer>
+  <footer><div id="rule"><span id="bar"></span><span id="scale"></span></div><div id="words"><p id="key" hidden></p><p id="note"></p><p id="source"></p></div></footer>
   <p id="tail"></p>
 </div>
 <div id="page" hidden></div>
@@ -282,6 +283,8 @@ if (typeof module !== 'undefined') module.exports = Frame;
 const Range = (() => {
   const shape = typeof require === 'function' ? require('./frame.js') : Frame;
   const TOWN = 200000; // 町名までしかわからない件があれば、これより大きい縮尺にしない
+  const LINE = 500000; // これと、これより小さい縮尺では、札を1行にする
+  const style = (scale) => (scale >= LINE * 0.999 ? 'line' : scale < TOWN * 0.999 ? 'town' : 'full');
   const EDGE = 30;
   const marks = (items) => items.flatMap((it) => it.points);
   // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
@@ -303,7 +306,7 @@ const Range = (() => {
     for (const it of items) if (it.off) { kept.add(it); if (start(items.filter((v) => kept.has(v)), size)?.scale !== goal) kept.delete(it); }
     return items.filter((it) => kept.has(it));
   }
-  return { start, cast, base, marks, EDGE, TOWN };
+  return { style, start, cast, base, marks, EDGE, TOWN };
 })();
 if (typeof module !== 'undefined') module.exports = Range;
 
@@ -586,7 +589,9 @@ const Base = (() => {
   const PHOTO = 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg', SHARP = 14; // 14 以上が空中写真、13 以下は衛星画像
   const DEM = 'https://stars.optgeo.org/mapterhorn-japan-bridge/{z}/{x}/{y}';
   const CELL = 4, MARGIN = 0.16;
-  const url = (z, x, y) => SHEET.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', LIGHT = 1000000; // 1/100万と、それより小さい縮尺は淡色地図。標準地図は等高線と注記が込み合い、文字が読みにくい
+  const pale = (frame) => frame.scale >= LIGHT * 0.999, paper = (frame) => (pale(frame) ? PALE : SHEET);
+  const url = (form, z, x, y) => form.replace('{z}', z).replace('{x}', x).replace('{y}', y);
   // 画像を取る。つながらない、混んでいる、は取り直す。404 は「もともと画像がない範囲」（沖の海など）なので null
   // 測るときと描くときで同じ画像を使うため、取った物を持っておく
   const held = new Map(), WAITS = [400, 1200], PATIENCE = 8000;
@@ -630,7 +635,7 @@ const Base = (() => {
     const g = c.getContext('2d', { willReadFrequently: true }), k = 2 / CELL;
     g.fillStyle = '#ccc'; g.fillRect(0, 0, c.width, c.height);
     const left = cx - (size.w / 2 + mx) / px, top = cy - (size.h / 2 + my) / px, jobs = [];
-    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
+    for (let x = Math.floor(left); x < left + c.width / k / px; x++) for (let y = Math.floor(top); y < top + c.height / k / px; y++) jobs.push(tile(url(paper(frame), z, x, y)).then((im) => { if (im) g.drawImage(im, (x - left) * px * k, (y - top) * px * k, px * k, px * k); return im; }));
     if (!(await Promise.all(jobs)).some(Boolean)) throw fault(NONE);
     const d = g.getImageData(0, 0, c.width, c.height).data, cell = new Float32Array(W * H);
     for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; cell[(y >> 1) * W + (x >> 1)] += weight(d[i], d[i + 1], d[i + 2]) / 4; }
@@ -642,11 +647,11 @@ const Base = (() => {
     };
   }
   // 隅の位置図に使う、広い範囲の淡色地図。市の名前と海岸線が読めるズームを、画像の元の大きさのまま敷く。取れなければ null（位置図なしで図は出す）
-  const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', WIDE = 8;
+  const WIDE = 8;
   async function around(centre, { w, h }) {
     const n = 2 ** WIDE, r = centre.lat * Math.PI / 180, left = (centre.lon + 180) / 360 * n - w / 512, top = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n - h / 512, jobs = [];
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
-    for (let x = Math.floor(left); x < left + w / 256; x++) for (let y = Math.floor(top); y < top + h / 256; y++) jobs.push(tile(PALE.replace('{z}', WIDE).replace('{x}', x).replace('{y}', y)).then((im) => { if (!im) throw fault(NONE); g.drawImage(im, Math.round((x - left) * 256), Math.round((y - top) * 256)); }));
+    for (let x = Math.floor(left); x < left + w / 256; x++) for (let y = Math.floor(top); y < top + h / 256; y++) jobs.push(tile(url(PALE, WIDE, x, y)).then((im) => { if (!im) throw fault(NONE); g.drawImage(im, Math.round((x - left) * 256), Math.round((y - top) * 256)); }));
     try { await Promise.all(jobs); } catch { return null; }
     return { image: c.toDataURL(), w, h, metres: 2 * Math.PI * 6378137 * Math.cos(r) / (256 * n) };
   }
@@ -654,7 +659,7 @@ const Base = (() => {
   const check = () => { if (!drawn) throw fault(NONE); };
   // 背景を写真にしても、配置は地形図の色で決めるので変わらない
   function sheet(frame, photo) {
-    if (!photo) return { type: 'raster', tiles: [served(SHEET)], tileSize: 256, minzoom: MIN, maxzoom: MAX };
+    if (!photo) return { type: 'raster', tiles: [served(paper(frame))], tileSize: 256, minzoom: MIN, maxzoom: MAX };
     const z = level(frame), up = z >= SHARP - 2 && z < SHARP ? SHARP - z : 0; // あと少しで空中写真になる縮尺では、細かいタイルを縮めて使う
     return { type: 'raster', tiles: [served(PHOTO)], tileSize: 256 / 2 ** up, minzoom: MIN, maxzoom: MAX };
   }
@@ -671,7 +676,7 @@ const Base = (() => {
   const height = () => ({ type: 'raster-dem', tiles: [DEM], tileSize: 512, maxzoom: 16, encoding: 'terrarium' });
   const SHADE = { id: 'shade', type: 'hillshade', source: 'shade', paint: { 'hillshade-exaggeration': 0, 'hillshade-shadow-color': '#4a5560', 'hillshade-accent-color': '#4a5560', 'hillshade-highlight-color': '#ffffff' } };
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
-  const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
+  const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !photo ? `国土地理院 地理院タイル（${pale(frame) ? '淡色' : '標準'}地図）` : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
   return { floor, sheet, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();
@@ -685,7 +690,7 @@ const View = (() => {
   // relief: 立体にするときに足す { height, shade }
   function create(box, frame, photo, relief) {
     const map = new maplibregl.Map({ container: box, style: relief.style(frame, photo), center: [frame.centre.lon, frame.centre.lat], zoom: frame.zoom, pitch: 0, bearing: 0, maxPitch: 75, minZoom: relief.floor(frame, photo), maxZoom: 18, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, boxZoom: false, fadeDuration: 0, trackResize: false, canvasContextAttributes: { preserveDrawingBuffer: true } });
-    map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); let k = 0, solid = null, posing = false, grain = relief.sheet(frame, photo).tileSize;
+    map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); let k = 0, solid = null, posing = false, worn = frame; const kind = (f) => { const s = relief.sheet(f, photo); return s.tiles[0] + s.tileSize; };
     const faults = []; map.on('error', (e) => { faults.push({ source: e.sourceId, error: e.error }); console.warn(e.error?.message); });
     const until = (name, limit) => new Promise((done) => { let t; const over = () => (document.hidden ? wait() : done(false)), wait = () => { t = setTimeout(over, limit); }; wait(); map.once(name, () => { clearTimeout(t); done(true); }); }); // 裏にある間は、時間切れにしない
     // 平らな図の用意。下敷きが欠けたら、その誤りを投げる
@@ -728,9 +733,9 @@ const View = (() => {
     // 指や輪で動かせるようにするか
     const free = (on) => { for (const h of ['scrollZoom', 'dragPan', 'touchZoomRotate', 'doubleClickZoom', 'keyboard']) map[h][on ? 'enable' : 'disable'](); if (on) { map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); } };
     const look = (next) => { frame = next; };
-    // 写真は、縮尺によって使うタイルの細かさが変わる
-    function resheet() { const s = relief.sheet(frame, photo); if (s.tileSize === grain) return; grain = s.tileSize; const above = map.getStyle().layers[1]?.id; map.removeLayer('sheet'); map.removeSource('sheet'); map.addSource('sheet', s); map.addLayer(relief.SHEET, above); }
-    return { map, get times() { return lift(frame.scale); }, roam, free, look, resheet, get torn() { return faults.filter((f) => f.source === 'sheet').length; }, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
+    // 下敷きは縮尺で変わる(標準地図と淡色地図、写真のタイルの細かさ)。worn: いま敷いている物を決めたときの図
+    function resheet() { const old = worn; worn = frame; if (kind(old) === kind(frame)) return; const above = map.getStyle().layers[1]?.id; map.removeLayer('sheet'); map.removeSource('sheet'); map.addSource('sheet', relief.sheet(frame, photo)); map.addLayer(relief.SHEET, above); }
+    return { map, get times() { return lift(frame.scale); }, roam, free, look, resheet, get worn() { return worn; }, get torn() { return faults.filter((f) => f.source === 'sheet').length; }, follow, ready, raise, pose, rest, spot, hidden, get k() { return k; } };
   }
   return { create };
 })();
@@ -738,6 +743,7 @@ const View = (() => {
 // 引き出し線を描く。置き場所は受け取るだけで、決めない。
 const Lead = (() => {
   const LOOK = { 通行止め: ['#b3261e', 'cross'], 孤立: ['#1d3f8f', 'dot'], 通行可能: ['#1b6b3a', 'ring'], 片側通行: ['#8a5200', 'bar'], その他: ['#222222', 'square'] };
+  const plain = (state) => state.text === state.kind; // 印だけでわかる状況
   const TOWN = '町の代表の位置';
   const NS = 'http://www.w3.org/2000/svg';
   const make = (tag, at = {}, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
@@ -755,28 +761,39 @@ const Lead = (() => {
     const wide = (t, bold) => { pen.font = `${bold ? 700 : 600} ${font}px ${family}`; return pen.measureText(t).width; };
     const lines = make('g'), signs = make('g'), roots = make('g'), boxes = make('g'); svg.replaceChildren(lines, signs, roots, boxes);
     const parts = items.map((it) => {
-      const color = LOOK[it.states[0].kind][0], indent = font * 1.15;
-      const w = Math.ceil(Math.max(wide(it.name, true), ...it.states.map((s) => indent + wide(s.text))) + 2 * pad), h = Math.ceil(row * (1 + it.states.length) + 2 * pad - font * 0.28);
+      const color = LOOK[it.states[0].kind][0], indent = font * 1.15, base = pad + font * 0.86;
       const legs = [0].map(() => { const back = make('line', { stroke: '#fff', 'stroke-width': 4.5 }), line = make('line', { stroke: color, 'stroke-width': 1.8 }); lines.append(back, line); return [back, line]; });
       const marks = [0].map(() => { const m = sign(it.states[0].kind, R); signs.append(m); return m; });
       // 大きく離した印の、本当の位置に置く小さな点と、印までの細い線
       const ties = [0].map(() => { const line = make('line', { stroke: '#222', 'stroke-width': 1 }), dot = make('circle', { r: 2.4, fill: '#222', stroke: '#fff', 'stroke-width': 1 }); lines.append(line); roots.append(dot); return [line, dot]; });
       // 区間: 両端の点と線、両矢印。白い縁を先に描く
       const rod = make('g'); if (it.points.length > 1) lines.append(rod);
-      const box = make('g'); box.append(make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }));
-      box.append(make('text', { x: pad, y: pad + font * 0.86, 'font-weight': 700, 'font-size': font, fill: '#111' }, it.name));
-      it.states.forEach((s, i) => { const y = pad + font * 0.86 + row * (i + 1), c = LOOK[s.kind][0], g = sign(s.kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); box.append(g, make('text', { x: pad + indent, y, 'font-weight': 600, 'font-size': font, fill: c }, s.text)); });
+      const box = make('g'), icon = (kind, y) => { const g = sign(kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); return g; };
+      const frame = (w, h) => make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }), high = (n) => Math.ceil(row * n + 2 * pad - font * 0.28);
+      const word = (x, y, t, fill, weight = 600, size = font) => make('text', { x, y, 'font-weight': weight, 'font-size': size, fill }, t);
+      // 札の書き方。full: 名前と状況を別の行に  town: さらに、町の代表の位置だという断りを足す  line: 1行。印でわかる状況は凡例に任せる
+      function write(mode) {
+        if (mode === 'line') {
+          const said = it.states.filter((v) => !plain(v)), out = [icon(it.states[0].kind, base), word(pad + indent, base, it.name, '#111', 700)]; let x = pad + indent + wide(it.name, true);
+          said.forEach((v, i) => { x += font * 0.5; const t = v.text + (i < said.length - 1 ? '、' : ''); out.push(word(x, base, t, LOOK[v.kind][0])); x += wide(t); });
+          const w = Math.ceil(x + pad), h = high(1); return { w, h, out: [frame(w, h), ...out] };
+        }
+        const extra = mode === 'town' && it.coarse, small = font * 0.9; pen.font = `600 ${small}px ${family}`; const plus = extra ? pen.measureText(TOWN).width : 0;
+        const w = Math.ceil(Math.max(wide(it.name, true), plus, ...it.states.map((v) => indent + wide(v.text))) + 2 * pad), h0 = high(1 + it.states.length), h = h0 + (extra ? Math.ceil(small * 1.3) : 0);
+        return { w, h, out: [frame(w, h), word(pad, base, it.name, '#111', 700), ...it.states.flatMap((v, i) => { const y = base + row * (i + 1); return [icon(v.kind, y), word(pad + indent, y, v.text, LOOK[v.kind][0])]; }), ...(extra ? [word(pad, h0 - pad + small * 0.95, TOWN, '#111', 600, small)] : [])] };
+      }
       boxes.append(box);
       if (it.off) for (const e of [box, rod, ...marks, ...legs.flat(), ...ties.flat()]) e.remove();
-      // 町名までの件を拡大したときに足す物: 破線の輪と、代表の位置だという断り
-      const f = font * 0.9, plus = make('text', { x: pad, y: h - pad + f * 0.95, 'font-weight': 600, 'font-size': f, fill: '#111' }, TOWN), halo = make('circle', { r: R * 2, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }), full = Math.ceil(f * 1.3); pen.font = `600 ${f}px ${family}`;
-      const wider = Math.max(w, Math.ceil(pen.measureText(TOWN).width + 2 * pad));
-      return { w, h, flat: [w, h], more: it.coarse && !it.off ? [wider, h + full] : null, plus, halo, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
+      const halo = make('circle', { r: R * 2, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }); // 町名までの件を拡大したときの、破線の輪
+      return { w: 0, h: 0, write, town: Boolean(it.coarse), halo, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
     });
-    // 町名までしかわからない件に、代表の位置だと書き足す。枠の大きさが変わる
-    function careful(on) {
-      for (const p of parts) if (p.more) { [p.w, p.h] = on ? p.more : p.flat; const r = p.box.firstChild; r.setAttribute('width', p.w); r.setAttribute('height', p.h); if (on) { p.box.append(p.plus); p.marks[0].prepend(p.halo); } else { p.plus.remove(); p.halo.remove(); } }
+    // 札の書き方を替える。枠の大きさも変わる
+    let dressed = null;
+    function dress(mode) {
+      if (mode === dressed) return; dressed = mode;
+      for (const p of parts) { const { w, h, out } = p.write(mode); p.w = w; p.h = h; p.box.replaceChildren(...out); if (mode === 'town' && p.town) p.marks[0].prepend(p.halo); else p.halo.remove(); }
     }
+    dress('full');
     // 左上の四角書き。置いた場所を返す
     function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
@@ -818,9 +835,11 @@ const Lead = (() => {
         });
       });
     }
-    return { get sizes() { return parts.map(({ w, h }) => ({ w, h })); }, careful, draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
+    return { get sizes() { return parts.map(({ w, h }) => ({ w, h })); }, dress, draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
   }
-  return { create };
+  // 凡例に置く印
+  function badge(kind) { const svg = make('svg', { viewBox: '-9 -9 18 18', class: 'badge' }); svg.append(sign(kind, 7)); return svg; }
+  return { create, badge, LOOK };
 })();
 
 // 縮尺の部品: hfu/maplibre-gl-scale-denominator-control を、手を加えずに使う。いまの縮尺を出し、押すとキリのよい縮尺に合わせる。
@@ -871,7 +890,7 @@ function stage(items, frame, { least, reach }, fixed, ink) {
 
 // 縮尺を大きいほうから試し、図の中心も少しずらして、文字がすべて入る最も良い配置を選ぶ
 async function compose(want, lead, size, stamps, { tight, close }) {
-  const base = Range.base(want.items), all = Range.marks(want.items), sizes = lead.sizes;
+  const base = Range.base(want.items), all = Range.marks(want.items); let sizes;
   const inside = (p) => p.x > 24 && p.y > 24 && p.x < size.w - 24 && p.y < size.h - 24;
   const under = (p) => stamps.some((r) => p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
   // 件ごとの印は、先に全部の件で離しておく。足す前の配置でも、足した後と同じ所に印がある
@@ -888,6 +907,7 @@ async function compose(want, lead, size, stamps, { tight, close }) {
   for (const [step, wide] of [[0, true], [0, false], [1, true], [1, false]]) {
     const start = Range.start(want.items, size, step);
     if (!start) throw Base.fault('地点の範囲が広すぎて、まともな縮尺の一枚に収まりません。地域を分けて、別々の図にしてください。');
+    lead.dress(Range.style(start.scale)); sizes = lead.sizes;
     // 混みすぎて読めない縮尺は使わない
     const { lost } = stage(want.items, start, lead, stamps); if (lost.length) { if (win) break; return { lost }; }
     const small = wide && Inset.wanted(start.scale) ? await Base.around(start.centre, Inset.box(size)) : null; if (wide && !small) continue;
@@ -952,6 +972,8 @@ async function start() {
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
   // 図の下の文。at: いま見せている図の様子。{ lost: 置けない件の名前, seen: 図に入っている件数, nudged, tied, spans, brief, careful, torn }
   const words = (at, photo, credit) => {
+    // 1行の札では、印の意味を凡例で示す
+    $('key').hidden = !at.kinds?.length; $('key').replaceChildren('凡例', ...(at.kinds ?? []).flatMap((kind) => [Lead.badge(kind), kind]));
     const all = shown.length, seen = at.seen ?? all;
     $('note').textContent = [seen < all ? `全${all}件のうち、この範囲の${seen}件。` : `${all}件${at.lost.length ? 'のうち' : '。'}`, at.lost.length ? `${seen < all ? '' : '、'}ほか${at.lost.length}件は文字を置けません: ${at.lost.join('、')}。` : '', '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', at.torn ? '地図の一部を、配信元から取得できていません。' : '', at.nudged ? `重なる印は、離して描いています${at.tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', at.careful ? '破線の輪の印は、町の中の代表の位置で、起きた場所そのものではありません。' : '', at.spans ? '両矢印は区間の両端を示し、道の形は示しません。' : '', at.brief ? '短い区間は、印一つで示します。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
@@ -962,7 +984,7 @@ async function start() {
   if (!want.whole) { const last = want.items.at(-1); $('tail').classList.add('warn'); $('tail').textContent += `このリンクには、終わりの印「/以上」がありません。途中で切れていないか、件数と、最後の件「${last.name} ${last.states.map((s) => s.text).join('、')}」を確かめてください。`; }
   watch(); whole();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
-  words({ lost: [], spans: shown.filter((it) => it.points.length > 1).length }, true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
+  words({ lost: [], spans: shown.filter((it) => it.points.length > 1).length }, true, '国土地理院 地理院タイル（全国最新写真）'); if (Range.style(Range.start(want.items, { w: $('map').clientWidth, h: $('map').clientHeight })?.scale ?? 0) === 'line') { $('key').hidden = false; $('key').textContent = '凡例'; } $('scale').textContent = '図を組んでいます';
   const tall = (h) => { $('field').style.flex = `0 0 ${h}px`; $('field').style.height = `${h}px`; };
   tall($('field').offsetHeight);
   let size = { w: $('map').clientWidth, h: $('map').clientHeight }; const full = size.h;
@@ -989,6 +1011,7 @@ async function start() {
     if (size.h !== full) trim(full); // 詰めた高さで入りきらなければ、元の高さでやり直す
   }
   const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
+  lead.dress(Range.style(frame.scale));
   const photo = want.photo && Base.hasPhoto(frame), stamps = plan.fixed.filter((r) => r !== plan.inset?.at);
   Base.serve(maplibregl); let view;
   try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
@@ -1006,12 +1029,12 @@ async function start() {
   // 図の下の文に書くことを、いまの図から拾う
   function facts(at, lost) {
     const live = items.flatMap((it, i) => (at.seen[i] ? [i] : [])), spans = live.filter((i) => at.still[i]).length;
-    return { lost: lost.map((i) => items[i].name), seen: live.length, nudged: live.some((i) => !at.still[i] && Math.hypot(at.spots[i][0].x - at.real[i][0].x, at.spots[i][0].y - at.real[i][0].y) > 1), tied: live.some((i) => at.dots[i][0]), spans, brief: live.filter((i) => items[i].points.length > 1).length - spans, careful: at.careful && live.some((i) => items[i].coarse), torn: view.torn > 0 };
+    return { lost: lost.map((i) => items[i].name), seen: live.length, nudged: live.some((i) => !at.still[i] && Math.hypot(at.spots[i][0].x - at.real[i][0].x, at.spots[i][0].y - at.real[i][0].y) > 1), tied: live.some((i) => at.dots[i][0]), spans, brief: live.filter((i) => items[i].points.length > 1).length - spans, kinds: at.mode === 'line' ? Object.keys(Lead.LOOK).filter((kind) => kind !== 'その他' && live.some((i) => items[i].states.some((s) => s.kind === kind))) : [], careful: at.mode === 'town' && live.some((i) => items[i].coarse), torn: view.torn > 0 };
   }
-  const report = (at) => words(facts(at, at.lost), photo, Base.credit(at.frame, photo, at.inset));
+  const report = (at) => words(facts(at, at.lost), photo, Base.credit(view.worn, photo, at.inset));
   function corner(inset, at) { if (!inset) return lead.inset(null); const q = at.toScreen(inset.centre), r = at.metres / inset.metres; lead.inset(inset.at, inset, at, { x: (size.w / 2 - q.x) * r, y: (size.h / 2 - q.y) * r }); }
   // 開いたときの図
-  const first = { ...place(frame, plan.ways), boxes: plan.boxes, lost: plan.missing, inset: plan.inset, fixed: plan.fixed, careful: false };
+  const first = { ...place(frame, plan.ways), boxes: plan.boxes, lost: plan.missing, inset: plan.inset, fixed: plan.fixed, mode: Range.style(frame.scale) };
   let now = first; corner(first.inset, frame); report(first);
 
   // 立体でも、図と同じ向きに離す
@@ -1045,8 +1068,8 @@ async function start() {
   function roam() {
     trip++; clearTimeout(rest);
     const c = view.map.getCenter(), at = place(Frame.seen({ lat: c.lat, lon: c.lng }, view.map.getZoom(), size), now.ways), was = now;
-    const careful = at.frame.scale < Range.TOWN * 0.999; if (careful !== was.careful) lead.careful(careful);
-    now = { ...at, careful, lost: was.lost, inset: null, fixed: stamps, boxes: offsets(was.boxes, was.spots, was.boxes).map((o, i) => o && { x: at.spots[i][0].x + o.x, y: at.spots[i][0].y + o.y }) };
+    const mode = Range.style(at.frame.scale); lead.dress(mode);
+    now = { ...at, mode, lost: was.lost, inset: null, fixed: stamps, boxes: offsets(was.boxes, was.spots, was.boxes).map((o, i) => o && { x: at.spots[i][0].x + o.x, y: at.spots[i][0].y + o.y }) };
     view.look(now.frame); if (was.inset) corner(null); same(); draw(0); legend(); report(now); rest = setTimeout(arrange, 250);
   }
   async function arrange() {
@@ -1059,13 +1082,13 @@ async function start() {
     const on = items.flatMap((_, i) => (next.seen[i] ? [i] : [])), avoid = on.flatMap((i) => (next.dots[i][0] ? [{ x: next.real[i][0].x - 2, y: next.real[i][0].y - 2, w: 4, h: 4 }] : []));
     const done = Layout.solve(on.map((i) => ({ marks: next.spots[i], posts: next.still[i]?.posts, beam: next.still[i]?.beam, ...sizes[i] })), size, { fixed, avoid, ink, tight, close: on.length > 20, quick: on.length > 30, keep: on.map((i) => now.boxes[i]) });
     const boxes = items.map(() => null); on.forEach((i, n) => { boxes[i] = done.boxes[n]; });
-    const from = now.boxes; now = { ...next, careful: now.careful, inset, fixed, boxes, lost: done.missing.map((n) => on[n]) }; corner(inset, at); report(now);
+    const from = now.boxes; now = { ...next, mode: now.mode, inset, fixed, boxes, lost: done.missing.map((n) => on[n]) }; corner(inset, at); report(now);
     // 枠を、新しい所へ滑らせる
     let t = 0, last = null; const goal = now, slide = (time) => { if (me !== trip) return; t = Math.min(1, t + (last == null ? 0 : (time - last) / 250)); last = time; now = t < 1 ? { ...goal, boxes: boxes.map((b, i) => b && (from[i] ? { x: from[i].x + (b.x - from[i].x) * ease(t), y: from[i].y + (b.y - from[i].y) * ease(t) } : b)) } : goal; draw(0); if (t < 1) requestAnimationFrame(slide); }; slide(performance.now());
   }
   // 開いたときの図に、そっくり戻す
   function home() {
-    trip++; run++; clearTimeout(rest); clearTimeout(idle); view.map.stop(); k = 0; turn = 0; lead.careful(false); now = first; view.look(frame); view.rest(); view.pose(0); view.free(!near()); view.resheet(); corner(first.inset, frame); same(); draw(0); legend(); report(now);
+    trip++; run++; clearTimeout(rest); clearTimeout(idle); view.map.stop(); k = 0; turn = 0; lead.dress(first.mode); now = first; view.look(frame); view.rest(); view.pose(0); view.free(!near()); view.resheet(); corner(first.inset, frame); same(); draw(0); legend(); report(now);
   }
   // 動きは一本の時計で進める。run が変われば、前の動きは止まる
   let run = 0, k = 0, turn = 0, idle = 0;

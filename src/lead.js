@@ -1,6 +1,7 @@
 // 引き出し線を描く。置き場所は受け取るだけで、決めない。
 const Lead = (() => {
   const LOOK = { 通行止め: ['#b3261e', 'cross'], 孤立: ['#1d3f8f', 'dot'], 通行可能: ['#1b6b3a', 'ring'], 片側通行: ['#8a5200', 'bar'], その他: ['#222222', 'square'] };
+  const plain = (state) => state.text === state.kind; // 印だけでわかる状況
   const TOWN = '町の代表の位置';
   const NS = 'http://www.w3.org/2000/svg';
   const make = (tag, at = {}, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
@@ -18,28 +19,39 @@ const Lead = (() => {
     const wide = (t, bold) => { pen.font = `${bold ? 700 : 600} ${font}px ${family}`; return pen.measureText(t).width; };
     const lines = make('g'), signs = make('g'), roots = make('g'), boxes = make('g'); svg.replaceChildren(lines, signs, roots, boxes);
     const parts = items.map((it) => {
-      const color = LOOK[it.states[0].kind][0], indent = font * 1.15;
-      const w = Math.ceil(Math.max(wide(it.name, true), ...it.states.map((s) => indent + wide(s.text))) + 2 * pad), h = Math.ceil(row * (1 + it.states.length) + 2 * pad - font * 0.28);
+      const color = LOOK[it.states[0].kind][0], indent = font * 1.15, base = pad + font * 0.86;
       const legs = [0].map(() => { const back = make('line', { stroke: '#fff', 'stroke-width': 4.5 }), line = make('line', { stroke: color, 'stroke-width': 1.8 }); lines.append(back, line); return [back, line]; });
       const marks = [0].map(() => { const m = sign(it.states[0].kind, R); signs.append(m); return m; });
       // 大きく離した印の、本当の位置に置く小さな点と、印までの細い線
       const ties = [0].map(() => { const line = make('line', { stroke: '#222', 'stroke-width': 1 }), dot = make('circle', { r: 2.4, fill: '#222', stroke: '#fff', 'stroke-width': 1 }); lines.append(line); roots.append(dot); return [line, dot]; });
       // 区間: 両端の点と線、両矢印。白い縁を先に描く
       const rod = make('g'); if (it.points.length > 1) lines.append(rod);
-      const box = make('g'); box.append(make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }));
-      box.append(make('text', { x: pad, y: pad + font * 0.86, 'font-weight': 700, 'font-size': font, fill: '#111' }, it.name));
-      it.states.forEach((s, i) => { const y = pad + font * 0.86 + row * (i + 1), c = LOOK[s.kind][0], g = sign(s.kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); box.append(g, make('text', { x: pad + indent, y, 'font-weight': 600, 'font-size': font, fill: c }, s.text)); });
+      const box = make('g'), icon = (kind, y) => { const g = sign(kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); return g; };
+      const frame = (w, h) => make('rect', { width: w, height: h, fill: '#fff', stroke: color, 'stroke-width': it.key ? 3.6 : 1.4 }), high = (n) => Math.ceil(row * n + 2 * pad - font * 0.28);
+      const word = (x, y, t, fill, weight = 600, size = font) => make('text', { x, y, 'font-weight': weight, 'font-size': size, fill }, t);
+      // 札の書き方。full: 名前と状況を別の行に  town: さらに、町の代表の位置だという断りを足す  line: 1行。印でわかる状況は凡例に任せる
+      function write(mode) {
+        if (mode === 'line') {
+          const said = it.states.filter((v) => !plain(v)), out = [icon(it.states[0].kind, base), word(pad + indent, base, it.name, '#111', 700)]; let x = pad + indent + wide(it.name, true);
+          said.forEach((v, i) => { x += font * 0.5; const t = v.text + (i < said.length - 1 ? '、' : ''); out.push(word(x, base, t, LOOK[v.kind][0])); x += wide(t); });
+          const w = Math.ceil(x + pad), h = high(1); return { w, h, out: [frame(w, h), ...out] };
+        }
+        const extra = mode === 'town' && it.coarse, small = font * 0.9; pen.font = `600 ${small}px ${family}`; const plus = extra ? pen.measureText(TOWN).width : 0;
+        const w = Math.ceil(Math.max(wide(it.name, true), plus, ...it.states.map((v) => indent + wide(v.text))) + 2 * pad), h0 = high(1 + it.states.length), h = h0 + (extra ? Math.ceil(small * 1.3) : 0);
+        return { w, h, out: [frame(w, h), word(pad, base, it.name, '#111', 700), ...it.states.flatMap((v, i) => { const y = base + row * (i + 1); return [icon(v.kind, y), word(pad + indent, y, v.text, LOOK[v.kind][0])]; }), ...(extra ? [word(pad, h0 - pad + small * 0.95, TOWN, '#111', 600, small)] : [])] };
+      }
       boxes.append(box);
       if (it.off) for (const e of [box, rod, ...marks, ...legs.flat(), ...ties.flat()]) e.remove();
-      // 町名までの件を拡大したときに足す物: 破線の輪と、代表の位置だという断り
-      const f = font * 0.9, plus = make('text', { x: pad, y: h - pad + f * 0.95, 'font-weight': 600, 'font-size': f, fill: '#111' }, TOWN), halo = make('circle', { r: R * 2, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }), full = Math.ceil(f * 1.3); pen.font = `600 ${f}px ${family}`;
-      const wider = Math.max(w, Math.ceil(pen.measureText(TOWN).width + 2 * pad));
-      return { w, h, flat: [w, h], more: it.coarse && !it.off ? [wider, h + full] : null, plus, halo, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
+      const halo = make('circle', { r: R * 2, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }); // 町名までの件を拡大したときの、破線の輪
+      return { w: 0, h: 0, write, town: Boolean(it.coarse), halo, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
     });
-    // 町名までしかわからない件に、代表の位置だと書き足す。枠の大きさが変わる
-    function careful(on) {
-      for (const p of parts) if (p.more) { [p.w, p.h] = on ? p.more : p.flat; const r = p.box.firstChild; r.setAttribute('width', p.w); r.setAttribute('height', p.h); if (on) { p.box.append(p.plus); p.marks[0].prepend(p.halo); } else { p.plus.remove(); p.halo.remove(); } }
+    // 札の書き方を替える。枠の大きさも変わる
+    let dressed = null;
+    function dress(mode) {
+      if (mode === dressed) return; dressed = mode;
+      for (const p of parts) { const { w, h, out } = p.write(mode); p.w = w; p.h = h; p.box.replaceChildren(...out); if (mode === 'town' && p.town) p.marks[0].prepend(p.halo); else p.halo.remove(); }
     }
+    dress('full');
     // 左上の四角書き。置いた場所を返す
     function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
@@ -81,7 +93,9 @@ const Lead = (() => {
         });
       });
     }
-    return { get sizes() { return parts.map(({ w, h }) => ({ w, h })); }, careful, draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
+    return { get sizes() { return parts.map(({ w, h }) => ({ w, h })); }, dress, draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
   }
-  return { create };
+  // 凡例に置く印
+  function badge(kind) { const svg = make('svg', { viewBox: '-9 -9 18 18', class: 'badge' }); svg.append(sign(kind, 7)); return svg; }
+  return { create, badge, LOOK };
 })();

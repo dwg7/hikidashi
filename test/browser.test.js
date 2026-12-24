@@ -142,6 +142,7 @@ for (const [where, how] of [['パソコン', {}], ['スマートフォンの縦'
     const got = await p.evaluate(() => ({ scale: core.frame.scale, spans: core.plan.ways.filter(Boolean).length, inset: Boolean(core.plan.inset), lost: core.plan.missing.length, count: core.want.items.filter((i) => !i.off).length, off: core.want.items.map((i) => Boolean(i.off)), boxes: core.plan.boxes }));
     if (!want.lost) a.equal(got.lost, 0, name); if (want.count) a.equal(got.count, want.count, name); a.equal(got.spans, want.spans ?? 0, name);
     if ('inset' in want) a.equal(got.inset, want.inset, name); if (want.max) a.ok(got.scale <= want.max, name); if (want.min) a.ok(got.scale >= want.min, name);
+    if (want.line) { a.match(await p.textContent('#key'), /凡例.*通行止め/); a.ok(got.boxes.every((b) => !b || b.h < 32), name); }
     if (want.same) { same[want.same] ??= got.boxes; a.deepEqual(got.boxes, same[want.same], name); }
     if (want.keep) { const moved = last.boxes.flatMap((b, i) => (!got.off[i] && JSON.stringify(got.boxes[i]) !== JSON.stringify(b) ? [i + 1] : [])); a.ok(moved.length <= (how.phone ? 2 : 0), `${name}: 動いた枠の行 ${moved}`); }
     last = got; await p.close();
@@ -159,4 +160,11 @@ test('図を拡大、縮小、移動しても、印は地図に合い、縮尺�
   await p.click('#home'); await calm(); a.equal(await all(), first); await fits();
   // 町名までの件は、20万分の1より拡大すると、代表の位置だと出る
   await p.evaluate(() => core.view.map.jumpTo({ center: [136.930, 37.400], zoom: core.frame.zoom + 1.5 })); await calm(); a.match(await text('#lead'), /町の代表の位置/); a.match(await note(p), /起きた場所そのものではありません/); await p.close();
+});
+
+test('縮小すると、札は1行と凡例に、下敷きと出典は淡色地図に変わり、戻すと元に戻る', opts, async () => {
+  const p = await open(HEAD + ROWS), kinds = () => p.evaluate(() => document.getElementById('key').hidden ? '' : document.getElementById('key').textContent), first = await p.textContent('#lead');
+  a.equal(await kinds(), ''); for (let i = 0; i < 4; i++) await p.evaluate(() => core.rule.step(-1)); await p.waitForTimeout(900);
+  a.equal(await kinds(), '凡例通行止め孤立'); a.match(await p.textContent('#source'), /淡色地図/); a.ok(Object.keys(p.seen).some((u) => u.includes('/pale/'))); a.match(await p.textContent('#lead'), /孤立約30人/); a.doesNotMatch(await p.textContent('#lead'), /通行止め/);
+  await p.evaluate(() => core.home()); a.equal(await p.textContent('#lead'), first); a.match(await p.textContent('#source'), /標準地図/); a.equal(await kinds(), ''); await p.close();
 });

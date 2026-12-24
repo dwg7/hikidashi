@@ -33,6 +33,7 @@ footer { display: flex; gap: 6px 28px; align-items: flex-start; font-size: clamp
 #bar { display: block; text-align: center; border: 2px solid #111; border-top: 0; line-height: 1.3; }
 #scale { display: block; margin-top: 3px; }
 #words { flex: 1 1 300px; }
+#key { font-weight: 600; } #key .badge { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin: 0 .2em 0 .9em; } #key .badge:first-of-type { margin-left: .3em; }
 #note { font-weight: 600; }
 #source { color: #333; }
 /* 小さな画面の横向き: 左に図、右に題名と注記 */
