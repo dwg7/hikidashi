@@ -1,6 +1,7 @@
 // 引き出し線を描く。置き場所は受け取るだけで、決めない。
 const Lead = (() => {
   const LOOK = { 通行止め: ['#b3261e', 'cross'], 孤立: ['#1d3f8f', 'dot'], 通行可能: ['#1b6b3a', 'ring'], 片側通行: ['#8a5200', 'bar'], その他: ['#222222', 'square'] };
+  const TOWN = '町の代表の位置';
   const NS = 'http://www.w3.org/2000/svg';
   const make = (tag, at = {}, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
   function sign(kind, r) {
@@ -30,8 +31,15 @@ const Lead = (() => {
       it.states.forEach((s, i) => { const y = pad + font * 0.86 + row * (i + 1), c = LOOK[s.kind][0], g = sign(s.kind, font * 0.38); g.setAttribute('transform', `translate(${pad + font * 0.42} ${y - font * 0.34})`); box.append(g, make('text', { x: pad + indent, y, 'font-weight': 600, 'font-size': font, fill: c }, s.text)); });
       boxes.append(box);
       if (it.off) for (const e of [box, rod, ...marks, ...legs.flat(), ...ties.flat()]) e.remove();
-      return { w, h, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
+      // 町名までの件を拡大したときに足す物: 破線の輪と、代表の位置だという断り
+      const f = font * 0.9, plus = make('text', { x: pad, y: h - pad + f * 0.95, 'font-weight': 600, 'font-size': f, fill: '#111' }, TOWN), halo = make('circle', { r: R * 2, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }), full = Math.ceil(f * 1.3); pen.font = `600 ${f}px ${family}`;
+      const wider = Math.max(w, Math.ceil(pen.measureText(TOWN).width + 2 * pad));
+      return { w, h, flat: [w, h], more: it.coarse && !it.off ? [wider, h + full] : null, plus, halo, legs, marks, ties, box, rod, color, bold: it.key ? 3.4 : 2.4 };
     });
+    // 町名までしかわからない件に、代表の位置だと書き足す。枠の大きさが変わる
+    function careful(on) {
+      for (const p of parts) if (p.more) { [p.w, p.h] = on ? p.more : p.flat; const r = p.box.firstChild; r.setAttribute('width', p.w); r.setAttribute('height', p.h); if (on) { p.box.append(p.plus); p.marks[0].prepend(p.halo); } else { p.plus.remove(); p.halo.remove(); } }
+    }
     // 左上の四角書き。置いた場所を返す
     function stamp(text, nth = 0) {
       const f = font * 1.7, m = font * 0.6; pen.font = `700 ${f}px ${family}`;
@@ -40,7 +48,8 @@ const Lead = (() => {
       return r;
     }
     // 隅の位置図。赤い枠は、この図の範囲（小さすぎるときは、見える大きさまで広げる）
-    function inset(at, { image, metres }, frame, shift) {
+    function inset(at, { image, metres } = {}, frame, shift) {
+      svg.querySelector('#inset')?.remove(); if (!at) return;
       const w = Math.max(12, frame.size.w * frame.metres / metres), h = Math.max(12, frame.size.h * frame.metres / metres), f = font * 0.95; pen.font = `700 ${f}px ${family}`;
       const g = make('g', { id: 'inset', transform: `translate(${at.x} ${at.y})` }), t = pen.measureText('位置図').width + f * 0.8;
       g.append(make('image', { href: image, width: at.w, height: at.h }), make('rect', { x: at.w / 2 + shift.x - w / 2, y: at.h / 2 + shift.y - h / 2, width: w, height: h, fill: 'none', stroke: '#fff', 'stroke-width': 5 }), make('rect', { x: at.w / 2 + shift.x - w / 2, y: at.h / 2 + shift.y - h / 2, width: w, height: h, fill: 'none', stroke: '#d0021b', 'stroke-width': 2.4 }));
@@ -72,7 +81,7 @@ const Lead = (() => {
         });
       });
     }
-    return { sizes: parts.map(({ w, h }) => ({ w, h })), draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
+    return { get sizes() { return parts.map(({ w, h }) => ({ w, h })); }, careful, draw, stamp, inset, least: R * 1.8, reach: font * 1.7 };
   }
   return { create };
 })();

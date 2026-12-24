@@ -76,10 +76,13 @@ const Base = (() => {
     const z = level(frame), up = z >= SHARP - 2 && z < SHARP ? SHARP - z : 0; // あと少しで空中写真になる縮尺では、細かいタイルを縮めて使う
     return { type: 'raster', tiles: [served(PHOTO)], tileSize: 256 / 2 ** up, minzoom: MIN, maxzoom: MAX };
   }
+  const SHEET_LAYER = { id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } };
+  // 縮小できる限り。写真は、使える写真がある縮尺まで
+  const floor = (frame, photo) => Math.min(photo ? 8 : 4, frame.zoom) - 0.5;
   const style = (frame, photo) => ({
     version: 8,
     sources: { sheet: sheet(frame, photo) },
-    layers: [{ id: 'sheet', type: 'raster', source: 'sheet', paint: { 'raster-fade-duration': 0 } }],
+    layers: [SHEET_LAYER],
     sky: { 'sky-color': '#a9c6da', 'horizon-color': '#eef3f6', 'fog-color': '#eef3f6', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 },
   });
   // 立体にだけ使う物。平らな図は、標高の配信元が止まっていても出せる
@@ -88,5 +91,5 @@ const Base = (() => {
   const LANDSAT = 'データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）';
   const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !photo ? '国土地理院 地理院タイル（標準地図）' : level(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
   const hasPhoto = (frame) => level(frame) >= 9; // これより小さい縮尺の衛星画像は使わない
-  return { around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { floor, sheet, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, hasPhoto, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();

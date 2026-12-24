@@ -27,6 +27,7 @@ async function open(hash, { sheet = () => 200, height = () => 200, size = [1200,
   });
   await page.goto('https://hikidashi.test/' + hash); await settled(page); return Object.assign(page, { seen });
 }
+const LINKS = require('./links.js');
 const settled = (page) => page.waitForFunction(() => (window.core && document.querySelector('#map.ready')) || !document.getElementById('page').hidden, null, { timeout: 45000 });
 const said = (page) => page.evaluate(() => (document.getElementById('page').hidden ? '' : document.getElementById('page').innerText));
 const note = (page) => page.evaluate(() => document.getElementById('note').textContent);
@@ -130,4 +131,32 @@ test('区間は両矢印で描き、1/5万以上の図には位置図を付け�
   const more = await open(HEAD + near + '追加/丙町@37.4265,136.9960:通行止め/以上'); a.deepEqual(await more.evaluate(() => [core.plan.boxes.slice(0, 2), core.plan.ways[0]]), await p.evaluate(() => [core.plan.boxes, core.plan.ways[0]]));
   const plain = await open(HEAD + near + '以上', { sheet: (z) => (z === 8 ? 503 : 200) }); a.equal(await said(plain), ''); a.equal(await plain.evaluate(() => document.querySelectorAll('#inset').length), 0);
   const wide = await open(HEAD + ROWS); a.equal(await wide.evaluate(() => document.querySelectorAll('#inset').length), 0); await Promise.all([p, more, plain, wide].map((v) => v.close()));
+});
+
+for (const [where, how] of [['パソコン', {}], ['スマートフォンの縦', { size: [393, 672], phone: { width: 393, height: 852 } }]]) test(`試し用のリンク集が、${where}で書いたとおりになる`, opts, async () => {
+  const same = {}; let last = null;
+  for (const { name, hash, want } of LINKS.flatMap((g) => g.links)) {
+    const p = await open(hash, how), stop = await said(p);
+    if (want.stop) { a.match(stop, want.stop, name); await p.close(); continue; }
+    a.equal(stop, '', name); a.match(await p.textContent('#tail'), /図ができるまで [\d.]+秒/); if (want.note) a.match(await note(p), want.note, name);
+    const got = await p.evaluate(() => ({ scale: core.frame.scale, spans: core.plan.ways.filter(Boolean).length, inset: Boolean(core.plan.inset), lost: core.plan.missing.length, count: core.want.items.filter((i) => !i.off).length, off: core.want.items.map((i) => Boolean(i.off)), boxes: core.plan.boxes }));
+    if (!want.lost) a.equal(got.lost, 0, name); if (want.count) a.equal(got.count, want.count, name); a.equal(got.spans, want.spans ?? 0, name);
+    if ('inset' in want) a.equal(got.inset, want.inset, name); if (want.max) a.ok(got.scale <= want.max, name); if (want.min) a.ok(got.scale >= want.min, name);
+    if (want.same) { same[want.same] ??= got.boxes; a.deepEqual(got.boxes, same[want.same], name); }
+    if (want.keep) { const moved = last.boxes.flatMap((b, i) => (!got.off[i] && JSON.stringify(got.boxes[i]) !== JSON.stringify(b) ? [i + 1] : [])); a.ok(moved.length <= (how.phone ? 2 : 0), `${name}: 動いた枠の行 ${moved}`); }
+    last = got; await p.close();
+  }
+});
+
+test('図を拡大、縮小、移動しても、印は地図に合い、縮尺と件数が見ている範囲に合う。一押しで元の図に戻る', opts, async () => {
+  const p = await open(HEAD + '甲町@37.400,136.930:通行止め:町名まで/乙町@37.450,137.070:孤立約30人/丙町@37.500,137.180:通行止め/以上'), calm = () => p.waitForTimeout(900);
+  const all = () => p.evaluate(() => (document.getElementById('lead').innerHTML + document.getElementById('figure').innerText).replaceAll(' style=""', '')), text = (q) => p.textContent(q), first = await all(), url = p.url();
+  const fits = async () => a.ok(await p.evaluate(() => Math.max(...core.want.items.map((it, i) => { const q = core.view.map.project([it.points[0].lon, it.points[0].lat]), r = core.now.real[i][0]; return Math.hypot(q.x - r.x, q.y - r.y); }))) < 0.5);
+  await p.mouse.move(600, 400); await p.mouse.wheel(0, -200); await calm(); await fits(); a.match(await text('#scale'), /約1\//); a.ok(await p.getAttribute('.maplibregl-ctrl-scale-denominator', 'data-to'));
+  await p.click('.maplibregl-ctrl-scale-denominator'); await calm(); const round = (await text('.maplibregl-ctrl-scale-denominator')).replace('1:', '1/'); a.match(round, /^1\/(1|2|25|5)0*(,0+)*$/); a.ok((await text('#scale')).includes(` ${round}（`) || (await text('#scale')).includes(`　${round}（`));
+  await p.mouse.move(600, 400); await p.mouse.down(); await p.mouse.move(900, 300, { steps: 4 }); await p.mouse.up(); await calm(); await fits();
+  await p.click('#more'); await p.click('#more'); await calm(); await fits(); a.match(await note(p), /全3件のうち、この範囲の\d件/); a.equal(p.url(), url, '住所の中身を書き換えない');
+  await p.click('#home'); await calm(); a.equal(await all(), first); await fits();
+  // 町名までの件は、20万分の1より拡大すると、代表の位置だと出る
+  await p.evaluate(() => core.view.map.jumpTo({ center: [136.930, 37.400], zoom: core.frame.zoom + 1.5 })); await calm(); a.match(await text('#lead'), /町の代表の位置/); a.match(await note(p), /起きた場所そのものではありません/); await p.close();
 });

@@ -37,7 +37,7 @@ async function compose(want, lead, size, stamps, { tight, close }) {
     const plan = Layout.solve(on.map((i) => ({ marks: spots[i], posts: spans[i]?.posts, beam: spans[i]?.beam, ...sizes[i], group: want.items[i].group, off: want.items[i].off })), size, { fixed, tight, close, avoid, ...options });
     return { ...plan, ways: spans.map((s) => s?.way ?? null), fixed, inset: at && { at, ...small } };
   }
-  let win = null;
+  let win = null; const heavy = want.items.length > 30; // 30件を超える図は一回の配置に1秒ほどかかるので、中心はずらさない
   // 位置図は、置くと文字が入りきらないなら付けない
   for (const [step, wide] of [[0, true], [0, false], [1, true], [1, false]]) {
     const start = Range.start(want.items, size, step);
@@ -47,12 +47,14 @@ async function compose(want, lead, size, stamps, { tight, close }) {
     const small = wide && Inset.wanted(start.scale) ? await Base.around(start.centre, Inset.box(size)) : null; if (wide && !small) continue;
     if (small) small.centre = start.centre;
     const ink = await Base.measure(start), tries = [];
-    for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]]) {
+    for (const [x, y] of [[0, 0], [0, -0.07], [0, 0.07], [-0.07, 0], [0.07, 0]].slice(0, heavy ? 1 : 5)) {
       const frame = start.moved(x, y), spots = base.map(frame.toScreen);
       if (!spots.every(inside)) continue;
       await breathe(); // 件数が多いと一回が長い。間に画面を動かす
       const plan = solve(frame, 0, small, { ink: ink(x, y), quick: true }); tries.push({ frame, ink: ink(x, y), plan, score: plan.score + (spots.some(under) ? 500 : 0) + (small && !plan.inset ? 300 : 0) });
     }
+    // 縮尺を小さくしたら、見当の段階でかえって入らなくなった。詰め直しても見込みがない
+    if (heavy && win && tries[0]?.plan.missing.length > win.guess) break;
     if (!tries.length) tries.push({ frame: start, ink: ink(0, 0), score: 0 });
     const best = tries.reduce((a, b) => (b.score < a.score - 1e-9 ? b : a)); let { frame, ink: seen } = best, plan = best.plan && !best.plan.missing.length ? best.plan : solve(frame, 0, small, { ink: seen }); // 見当の段階で全部置けていれば、詰め直しても同じ
     if (want.items.some((it) => it.group)) {
@@ -63,7 +65,7 @@ async function compose(want, lead, size, stamps, { tight, close }) {
       const boxes = want.items.flatMap((it) => (it.group ? [] : [plan.boxes.shift()])).map((b) => b && { ...b, x: b.x - dx, y: b.y - dy });
       plan = solve(frame, Infinity, small, { ink: seen, keep: want.items.map((it) => (it.group ? null : boxes.shift())) });
     }
-    if (!win || plan.missing.length < win.plan.missing.length) win = { frame, plan };
+    if (!win || plan.missing.length < win.plan.missing.length) win = { frame, plan, guess: best.plan?.missing.length ?? 0 };
     if (!plan.missing.length) break;
   }
   win.plan.missing = win.plan.missing.filter((i) => !want.items[i].off);
@@ -102,9 +104,10 @@ async function start() {
   const shown = want.items.filter((it) => !it.off);
   const short = Object.entries(ROADS).filter(([k]) => want.items.some((it) => it.name.includes(k))).map((v) => v.join(' '));
   const PHOTO = '写真の撮影時期は場所により異なり、被害を写したものではありません。';
-  let nudged = false, tied = false, spans = 0, brief = 0;
-  const words = (lost, photo, credit) => {
-    $('note').textContent = [lost.length ? `${shown.length}件のうち、ほか${lost.length}件は文字を置けません: ${lost.join('、')}。` : `${shown.length}件。`, '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', nudged ? `重なる印は、離して描いています${tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', spans ? '両矢印は区間の両端を示し、道の形は示しません。' : '', brief ? '短い区間は、印一つで示します。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
+  // 図の下の文。at: いま見せている図の様子。{ lost: 置けない件の名前, seen: 図に入っている件数, nudged, tied, spans, brief, careful, torn }
+  const words = (at, photo, credit) => {
+    const all = shown.length, seen = at.seen ?? all;
+    $('note').textContent = [seen < all ? `全${all}件のうち、この範囲の${seen}件。` : `${all}件${at.lost.length ? 'のうち' : '。'}`, at.lost.length ? `${seen < all ? '' : '、'}ほか${at.lost.length}件は文字を置けません: ${at.lost.join('、')}。` : '', '図にない場所は、情報がないことを示します。', Base.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', at.torn ? '地図の一部を、配信元から取得できていません。' : '', at.nudged ? `重なる印は、離して描いています${at.tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', at.careful ? '破線の輪の印は、町の中の代表の位置で、起きた場所そのものではありません。' : '', at.spans ? '両矢印は区間の両端を示し、道の形は示しません。' : '', at.brief ? '短い区間は、印一つで示します。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : '', short.join('　')].join('');
     $('source').textContent = `情報: ${want.source}　地図: ${credit}に追記　${Base.DEM_CREDIT}`;
   };
   // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
@@ -113,7 +116,7 @@ async function start() {
   if (!want.whole) { const last = want.items.at(-1); $('tail').classList.add('warn'); $('tail').textContent += `このリンクには、終わりの印「/以上」がありません。途中で切れていないか、件数と、最後の件「${last.name} ${last.states.map((s) => s.text).join('、')}」を確かめてください。`; }
   watch(); whole();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
-  spans = shown.filter((it) => it.points.length > 1).length; words([], true, '国土地理院 地理院タイル（全国最新写真）'); spans = 0; $('scale').textContent = '図を組んでいます';
+  words({ lost: [], spans: shown.filter((it) => it.points.length > 1).length }, true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '図を組んでいます';
   const tall = (h) => { $('field').style.flex = `0 0 ${h}px`; $('field').style.height = `${h}px`; };
   tall($('field').offsetHeight);
   let size = { w: $('map').clientWidth, h: $('map').clientHeight }; const full = size.h;
@@ -140,55 +143,91 @@ async function start() {
     if (size.h !== full) trim(full); // 詰めた高さで入りきらなければ、元の高さでやり直す
   }
   const sheet = document.documentElement.style; sheet.setProperty('--wide', `${$('figure').offsetWidth}px`); sheet.setProperty('--tall', `${$('figure').offsetHeight}px`); // 印刷では、この大きさの図を紙に合わせて縮める
-  const lost = plan.missing.map((i) => want.items[i].name);
-  const photo = want.photo && Base.hasPhoto(frame);
-  fixed = plan.fixed;
+  const photo = want.photo && Base.hasPhoto(frame), stamps = plan.fixed.filter((r) => r !== plan.inset?.at);
   Base.serve(maplibregl); let view;
-  try { view = View.create('map', frame, Base.style(frame, photo), Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
-  const bar = Frame.bar(frame.metres, size.w * 0.2);
+  try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL）が使えません。別のブラウザか、別の端末で開いてください。' }); }
 
-  if (plan.inset) { const { at, centre: mid, metres } = plan.inset, q = frame.toScreen(mid), r = frame.metres / metres; lead.inset(at, plan.inset, frame, { x: (size.w / 2 - q.x) * r, y: (size.h / 2 - q.y) * r }); }
+  // いま見せている図。put: 地点を画面の位置に直す関数  ways: 区間の矢印を引く側と離す長さ
+  const items = want.items, rods = (put, ways) => items.map((it, i) => (ways[i] == null ? null : Span.shape(it.points.map(put), ways[i])));
+  const truth = (put) => items.map((it) => [put(centre(it))]);
+  // 印と区間の位置を求める。ways がなければ、前に選んだ側のまま(初めて両矢印になる区間は、決まった側)
+  function place(at, ways) {
+    const s = stage(items, at, lead, [], null), side = s.spans.map((v, i) => (v && !s.lost.includes(i) ? ways[i] ?? lead.reach : null)), still = rods(at.toScreen, side);
+    const mids = still.map((v) => v && Span.middle(v, at.size)), spots = s.spots.map((v, i) => (still[i] ? [mids[i] ?? still[i].mid] : v)), real = truth(at.toScreen);
+    const inside = (p) => p.x > 0 && p.y > 0 && p.x < size.w && p.y < size.h;
+    return { frame: at, ways: side, still, spots, real, dots: s.dots, seen: items.map((it, i) => !it.off && (still[i] ? Boolean(mids[i]) : inside(spots[i][0]))) };
+  }
+  // 図の下の文に書くことを、いまの図から拾う
+  function facts(at, lost) {
+    const live = items.flatMap((it, i) => (at.seen[i] ? [i] : [])), spans = live.filter((i) => at.still[i]).length;
+    return { lost: lost.map((i) => items[i].name), seen: live.length, nudged: live.some((i) => !at.still[i] && Math.hypot(at.spots[i][0].x - at.real[i][0].x, at.spots[i][0].y - at.real[i][0].y) > 1), tied: live.some((i) => at.dots[i][0]), spans, brief: live.filter((i) => items[i].points.length > 1).length - spans, careful: at.careful && live.some((i) => items[i].coarse), torn: view.torn > 0 };
+  }
+  const report = (at) => words(facts(at, at.lost), photo, Base.credit(at.frame, photo, at.inset));
+  function corner(inset, at) { if (!inset) return lead.inset(null); const q = at.toScreen(inset.centre), r = at.metres / inset.metres; lead.inset(inset.at, inset, at, { x: (size.w / 2 - q.x) * r, y: (size.h / 2 - q.y) * r }); }
+  // 開いたときの図
+  const first = { ...place(frame, plan.ways), boxes: plan.boxes, lost: plan.missing, inset: plan.inset, fixed: plan.fixed, careful: false };
+  let now = first; corner(first.inset, frame); report(first);
 
-  // 区間は、図で決めた側と離れ方のまま、動く両端に合わせて描く
-  const rods = (put) => want.items.map((it, i) => (plan.ways[i] == null ? null : Span.shape(it.points.map(put), plan.ways[i]))), still = rods(frame.toScreen);
-  const truth = (put) => want.items.map((it) => [put(centre(it))]), real = truth(frame.toScreen), { spots: home, dots } = (() => { const s = stage(want.items, frame, lead, fixed); return { dots: s.dots, spots: s.spots.map((v, i) => (still[i] ? [still[i].mid] : v)) }; })();
   // 立体でも、図と同じ向きに離す
-  const place = (put) => Spread.loosen(want.items.map((it, i) => { const q = put(centre(it)); return { marks: still[i] ? [] : [{ x: q.x + home[i][0].x - real[i][0].x, y: q.y + home[i][0].y - real[i][0].y }], group: it.group, off: it.off }; }), lead.least).map((v, i) => (still[i] ? [rods(put)[i].mid] : v));
-  nudged = want.items.some((it, i) => !it.off && !still[i] && Math.hypot(home[i][0].x - real[i][0].x, home[i][0].y - real[i][0].y) > 1);
-  tied = want.items.some((it, i) => !it.off && dots[i].some(Boolean));
-  spans = shown.filter((it) => still[want.items.indexOf(it)]).length; brief = shown.filter((it) => it.points.length > 1).length - spans;
-  words(lost, photo, Base.credit(frame, photo, plan.inset));
-  const rodsNow = () => (view.k === 0 ? still : rods(view.spot));
-  const spotsNow = () => (view.k === 0 ? home : place(view.spot));
+  const spotsAt = (put) => { const still = rods(put, now.ways); return Spread.loosen(items.map((it, i) => { const q = put(centre(it)); return { marks: still[i] ? [] : [{ x: q.x + now.spots[i][0].x - now.real[i][0].x, y: q.y + now.spots[i][0].y - now.real[i][0].y }], group: it.group, off: it.off }; }), lead.least).map((v, i) => (still[i] ? [still[i].mid] : v)); };
+  const rodsNow = () => (view.k === 0 ? now.still : rods(view.spot, now.ways)), spotsNow = () => (view.k === 0 ? now.spots : spotsAt(view.spot));
   const offsets = (boxes, spots, none) => boxes.map((b, i) => (b ? { x: b.x - spots[i][0].x, y: b.y - spots[i][0].y } : none[i]));
-  const flat = offsets(plan.boxes, home, plan.boxes);
-  const above = lead.sizes.map(({ w, h }) => ({ x: -w / 2, y: -24 - h }));
+  const above = () => lead.sizes.map(({ w, h }) => ({ x: -w / 2, y: -24 - h }));
   // 枠は、印からのずれで持つ。立体の置き場所は止まる向きで一度だけ計算し、動く間はそこへ寄せる。だから文字は跳ばない
-  let aim = above, held = null, dim = null;
+  let aim = above(), held = null, dim = null;
   function prepare(at) {
-    const was = k; view.pose(1, at); const spots = spotsNow(), now = rodsNow();
-    aim = offsets(Layout.solve(spots.map((marks, i) => ({ marks, posts: now[i]?.posts, beam: now[i]?.beam, ...lead.sizes[i] })), size, { upright: true, tight, fixed, quick: true }).boxes, spots, above);
-    dim = want.items.map((it) => [it.points.every(view.hidden)]); held ??= aim; view.pose(was, turn);
+    const was = k; view.pose(1, at); const spots = spotsNow(), still = rodsNow(), sizes = lead.sizes, on = items.flatMap((it, i) => (it.off || !now.seen[i] ? [] : [i]));
+    const boxes = Layout.solve(on.map((i) => ({ marks: spots[i], posts: still[i]?.posts, beam: still[i]?.beam, ...sizes[i] })), size, { upright: true, tight, fixed: now.fixed, quick: true }).boxes, all = items.map(() => null); on.forEach((i, n) => { all[i] = boxes[n]; });
+    aim = offsets(all, spots, above()); dim = items.map((it) => [it.points.every(view.hidden)]); held ??= aim; view.pose(was, turn);
   }
   function draw(dt) {
     const k = view.k, spots = spotsNow();
-    if (k === 0) { held = null; dim = null; return lead.draw(spots, plan.boxes, real, dots, still); }
-    const pull = 1 - Math.exp(-dt / 0.3), mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    if (k === 0) { held = null; dim = null; return lead.draw(spots, now.boxes, now.real, now.dots, now.still); }
+    const pull = 1 - Math.exp(-dt / 0.3), mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }), flat = offsets(now.boxes, now.spots, now.boxes);
     held = (held ?? aim).map((h, i) => mix(h, aim[i], pull));
-    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), dots, rodsNow(), (i, j) => k > 0.9 && dim?.[i][j]);
+    lead.draw(spots, held.map((h, i) => { const o = flat[i] ? mix(flat[i], h, k) : k > 0.5 && now.seen[i] && h; return o && { x: spots[i][0].x + o.x, y: spots[i][0].y + o.y }; }), truth(view.spot), now.dots, rodsNow(), (i, j) => k > 0.9 && dim?.[i][j]);
   }
   function legend() {
-    const solid = view.k > 0;
+    const solid = view.k > 0, bar = Frame.bar(now.frame.metres, size.w * 0.2); $('field').classList.toggle('deep', solid);
     $('bar').style.width = `${bar.px}px`; $('bar').textContent = bar.label; $('bar').hidden = solid;
-    $('scale').textContent = solid ? `立体表示（縮尺は場所により異なる${view.times > 1 ? `。高さは${view.times}倍に強調` : ''}）` : `北が上　1/${frame.scale.toLocaleString()}（幅15cmのとき）`;
+    $('scale').textContent = solid ? `立体表示（縮尺は場所により異なる${view.times > 1 ? `。高さは${view.times}倍に強調` : ''}）` : `北が上　${Frame.name(now.frame.scale)}（幅15cmのとき）`;
+  }
+
+  // 担当者が図を動かす。動いている間は枠を印に付けたまま運び、止まったら、その範囲だけで置き直す
+  let rest = 0, trip = 0;
+  const same = () => $('home').hidden = now === first;
+  function roam() {
+    trip++; clearTimeout(rest);
+    const c = view.map.getCenter(), at = place(Frame.seen({ lat: c.lat, lon: c.lng }, view.map.getZoom(), size), now.ways), was = now;
+    const careful = at.frame.scale < Range.TOWN * 0.999; if (careful !== was.careful) lead.careful(careful);
+    now = { ...at, careful, lost: was.lost, inset: null, fixed: stamps, boxes: offsets(was.boxes, was.spots, was.boxes).map((o, i) => o && { x: at.spots[i][0].x + o.x, y: at.spots[i][0].y + o.y }) };
+    view.look(now.frame); if (was.inset) corner(null); same(); draw(0); legend(); report(now); rest = setTimeout(arrange, 250);
+  }
+  async function arrange() {
+    const me = ++trip, at = now.frame, sizes = lead.sizes; view.resheet();
+    const [small, ink] = await Promise.all([Inset.wanted(at.scale * 0.999) ? Base.around(at.centre, Inset.box(size)) : null, Base.measure(at).then((f) => f(0, 0), () => null)]);
+    if (me !== trip || view.k > 0) return;
+    const q = items.flatMap((it, i) => (now.seen[i] ? [it.points.map(at.toScreen)] : [])), spot = small && Inset.corner(size, q.flat(), q.filter((v) => v.length > 1), stamps), inset = spot && { at: spot, ...small, centre: at.centre }, fixed = spot ? [...stamps, spot] : stamps;
+    // 初めて両矢印になった区間だけ、引く側を選ぶ
+    const fresh = stage(items, at, lead, fixed, ink).spans, next = place(at, now.ways.map((w, i) => (w != null && w !== lead.reach ? w : fresh[i]?.way ?? w)));
+    const on = items.flatMap((_, i) => (next.seen[i] ? [i] : [])), avoid = on.flatMap((i) => (next.dots[i][0] ? [{ x: next.real[i][0].x - 2, y: next.real[i][0].y - 2, w: 4, h: 4 }] : []));
+    const done = Layout.solve(on.map((i) => ({ marks: next.spots[i], posts: next.still[i]?.posts, beam: next.still[i]?.beam, ...sizes[i] })), size, { fixed, avoid, ink, tight, close: on.length > 20, quick: on.length > 30, keep: on.map((i) => now.boxes[i]) });
+    const boxes = items.map(() => null); on.forEach((i, n) => { boxes[i] = done.boxes[n]; });
+    const from = now.boxes; now = { ...next, careful: now.careful, inset, fixed, boxes, lost: done.missing.map((n) => on[n]) }; corner(inset, at); report(now);
+    // 枠を、新しい所へ滑らせる
+    let t = 0, last = null; const goal = now, slide = (time) => { if (me !== trip) return; t = Math.min(1, t + (last == null ? 0 : (time - last) / 250)); last = time; now = t < 1 ? { ...goal, boxes: boxes.map((b, i) => b && (from[i] ? { x: from[i].x + (b.x - from[i].x) * ease(t), y: from[i].y + (b.y - from[i].y) * ease(t) } : b)) } : goal; draw(0); if (t < 1) requestAnimationFrame(slide); }; slide(performance.now());
+  }
+  // 開いたときの図に、そっくり戻す
+  function home() {
+    trip++; run++; clearTimeout(rest); clearTimeout(idle); view.map.stop(); k = 0; turn = 0; lead.careful(false); now = first; view.look(frame); view.rest(); view.pose(0); view.free(!near()); view.resheet(); corner(first.inset, frame); same(); draw(0); legend(); report(now);
   }
   // 動きは一本の時計で進める。run が変われば、前の動きは止まる
   let run = 0, k = 0, turn = 0, idle = 0;
   function animate(seconds, step) {
     const me = ++run;
-    return new Promise((done) => { let t = 0, last = null; const f = (now) => { if (me !== run) return done(false); const dt = last == null ? 0 : Math.min(0.25, (now - last) / 1000); last = now; t = Math.min(seconds, t + dt); step(seconds ? t / seconds : 1); view.pose(k, turn); draw(dt); legend(); if (t >= seconds) return done(true); requestAnimationFrame(f); }; requestAnimationFrame(f); });
+    return new Promise((done) => { let t = 0, last = null; const f = (time) => { if (me !== run) return done(false); const dt = last == null ? 0 : Math.min(0.25, (time - last) / 1000); last = time; t = Math.min(seconds, t + dt); step(seconds ? t / seconds : 1); view.pose(k, turn); draw(dt); legend(); if (t >= seconds) return done(true); requestAnimationFrame(f); }; requestAnimationFrame(f); });
   }
-  const settle = (seconds = 2.2) => { const from = k; return animate(seconds * from, (t) => { k = from * (1 - ease(t)); if (t === 1) k = 0; }).then((done) => { if (done) view.rest(); return done; }); };
+  const settle = (seconds = 2.2) => { const from = k; return animate(seconds * from, (t) => { k = from * (1 - ease(t)); if (t === 1) k = 0; }).then((done) => { if (done) { view.rest(); view.pose(0); view.free(!near()); } return done; }); };
   // 標高は、立体を初めて開くときに読む
   const LABEL = $('solid').textContent;
   async function solid() {
@@ -196,26 +235,32 @@ async function start() {
     $('solid').textContent = ok ? LABEL : '標高を取得できず、立体を出せません'; if (!ok) setTimeout(() => { $('solid').textContent = LABEL; }, 5000);
     return ok;
   }
-  const raise = async (seconds = 1.6) => { if (!(await solid())) return false; const from = k; prepare(turn); return animate(seconds * (1 - from), (t) => { k = from + (1 - from) * ease(t); }); };
+  // 図を動かした直後なら、置き直しが済んだことにしてから立体にする
+  const raise = async (seconds = 1.6) => { if (!(await solid())) return false; view.map.stop(); clearTimeout(rest); trip++; view.free(false); const from = k; prepare(turn); return animate(seconds * (1 - from), (t) => { k = from + (1 - from) * ease(t); }); };
   const swing = (seconds) => { const from = turn, to = from <= 0 ? 20 : -20; prepare(to); return animate(seconds, (t) => { turn = from + (to - from) * ease(t); }); };
   const tour = async () => { turn = -20; if (await raise() && await swing(5)) await settle(); };
+  // 指でページを広げているあいだは、なぞるとページの中を動く
+  const near = () => (visualViewport?.scale ?? 1) > (document.querySelector('meta[name=viewport]').content.startsWith('width=device') ? 1.05 : 1.05 * screen.width / innerWidth);
 
-  lead.draw(home, plan.boxes, real, dots, still); legend(); view.follow(() => draw(0));
+  draw(0); legend(); view.follow(() => draw(0));
   if (!(await view.ready(30000))) throw Base.fault('地形図の表示に時間がかかりすぎています。時間をおいて開き直してください。');
-  Base.check(); words(lost, photo, Base.credit(frame, photo, plan.inset)); // 画像のない範囲があれば、ここで書き足す
+  Base.check(); report(now); // 画像のない範囲があれば、ここで書き足す
   $('map').classList.add('ready');
-  // 触れているあいだは立体、手を離すと図に戻る
-  let hold = null, rising = false;
-  $('field').addEventListener('pointerdown', (e) => { if (e.target === $('solid') || near()) return; hold = e.clientX; clearTimeout(idle); $('field').setPointerCapture(e.pointerId); if (k > 0) run++; });
-  $('field').addEventListener('pointermove', (e) => { if (hold == null) return; const d = e.clientX - hold; hold = e.clientX; turn = Math.max(-180, Math.min(180, turn + d * 0.3)); if (k === 1) animate(0, () => {}); else if (!rising) { rising = true; raise(0.8).then(() => { rising = false; if (hold == null && k > 0) rest(); }); } });
-  const rest = () => { clearTimeout(idle); prepare(turn); animate(1.2, () => {}); idle = setTimeout(() => settle(), 3000); };
-  const release = () => { if (hold == null) return; hold = null; if (k > 0) rest(); };
+  if (want.stamps.some((v) => v.startsWith('試験'))) $('tail').textContent += `開いてから図ができるまで ${(performance.now() / 1000).toFixed(1)}秒。`;
+
+  const rule = Rule.create(view.map, size.w, Frame.PAPER); $('less').after(rule.box); view.roam(roam);
+  $('less').addEventListener('click', () => rule.step(-1)); $('more').addEventListener('click', () => rule.step(1)); $('home').addEventListener('click', home);
+  // 立体のあいだは、なぞると向きが変わる
+  let hold = null;
+  const linger = () => { clearTimeout(idle); prepare(turn); animate(1.2, () => {}); idle = setTimeout(() => settle(), 3000); };
+  $('field').addEventListener('pointerdown', (e) => { if (k === 0 || near() || $('tools').contains(e.target)) return; hold = e.clientX; clearTimeout(idle); $('field').setPointerCapture(e.pointerId); run++; });
+  $('field').addEventListener('pointermove', (e) => { if (hold == null) return; const d = e.clientX - hold; hold = e.clientX; turn = Math.max(-180, Math.min(180, turn + d * 0.3)); if (k === 1) animate(0, () => {}); });
+  const release = () => { if (hold == null) return; hold = null; if (k > 0) linger(); };
   $('field').addEventListener('pointerup', release); $('field').addEventListener('pointercancel', release);
-  // 指で広げているあいだは、なぞると図の中を動く
-  const near = () => (visualViewport?.scale ?? 1) > 1.05; visualViewport?.addEventListener('resize', () => $('field').classList.toggle('near', near()));
+  visualViewport?.addEventListener('resize', () => { $('field').classList.toggle('near', near()); if (k === 0) view.free(!near()); });
   $('solid').addEventListener('click', () => { clearTimeout(idle); tour(); });
-  let quiet; const wake = () => { $('solid').classList.add('on'); clearTimeout(quiet); quiet = setTimeout(() => $('solid').classList.remove('on'), 3000); }; addEventListener('pointermove', wake);
-  window.core = { want, frame, plan, view, lead, raise, settle, swing, tour, get k() { return k; } };
+  let quiet; const wake = () => { $('tools').classList.add('on'); clearTimeout(quiet); quiet = setTimeout(() => $('tools').classList.remove('on'), 3000); }; addEventListener('pointermove', wake); addEventListener('pointerdown', wake);
+  window.core = { want, frame, plan, view, lead, rule, raise, settle, swing, tour, home, get now() { return now; }, get k() { return k; } };
 }
 addEventListener('hashchange', () => location.reload());
 start().catch((e) => { console.error(e); page('図を表示できませんでした', e?.say ?? 'このサイトの中で問題が起きて、図を組めませんでした。リンクと下の文を、作った人に伝えてください。', ...(e?.say ? [] : [String(e?.message ?? e)])); });

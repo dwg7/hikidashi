@@ -10,6 +10,12 @@ const Span = (() => {
     const beam = [off(a, way), off(b, way)], end = way + Math.sign(way) * TAIL;
     return { beam, posts: [[a, off(a, end)], [b, off(b, end)]], mid: { x: (beam[0].x + beam[1].x) / 2, y: (beam[0].y + beam[1].y) / 2 } };
   }
+  // 図に見えている部分の真ん中。札はここに付ける。見えていなければ null
+  function middle({ beam: [a, b], mid }, { w, h }) {
+    let t0 = 0, t1 = 1;
+    for (const [p, d, hi] of [[a.x, b.x - a.x, w], [a.y, b.y - a.y, h]]) { if (Math.abs(d) < 1e-9) { if (p < 0 || p > hi) return null; continue; } const u = -p / d, v = (hi - p) / d; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); }
+    if (t0 >= t1) return null; const t = (t0 + t1) / 2; return t0 === 0 && t1 === 1 ? mid : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  }
   const lines = (s) => [s.beam, ...s.posts];
   // items: [{ ends: [{x,y},{x,y}] か null, marks: [{x,y}], group, off }] 区間でない件は ends が null
   // 矢印が、ほかの印、ほかの区間、備品、下敷きの大事な所をなるべく避ける側を選ぶ。後から足した件は見ないので、足しても矢印は動かない
@@ -34,6 +40,6 @@ const Span = (() => {
     }
     return out;
   }
-  return { long, shape, pick, lines };
+  return { long, shape, pick, middle, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Span;

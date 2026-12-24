@@ -23,6 +23,6 @@ const Range = (() => {
     for (const it of items) if (it.off) { kept.add(it); if (start(items.filter((v) => kept.has(v)), size)?.scale !== goal) kept.delete(it); }
     return items.filter((it) => kept.has(it));
   }
-  return { start, cast, base, marks, EDGE };
+  return { start, cast, base, marks, EDGE, TOWN };
 })();
 if (typeof module !== 'undefined') module.exports = Range;
