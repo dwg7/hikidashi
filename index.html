@@ -1656,13 +1656,14 @@ const Road = (() => {
   const BESIDE = 60;  // 選んだ道からこれより近い線(m)は、同じ道とみなす。上下線が分かれた道や、交差点の中
   const RIVAL = 2.5;  // 別の道が、置き換わる部分の何倍までなら、迷う相手とみなすか
   const TILES = 60, STEP = 30, JOIN = 1.5, SIGN = 15;
+  const GAP = 50;     // 行き止まりの先が、この近さ(m)で別の線に当たるなら、線の切れ目かもしれないとみて、別の道を探すときだけつなぐ
   const STACK = 200;  // 重なった路線の番号の印は、この近さ(m)に並べて置かれている
 
   // 件の名前に書かれた、道の種類と路線の番号。種類が書いていないか、二つ以上あれば null
   function named(name) {
-    if (/自動車|高速/.test(name)) return null;
-    const country = /国道|\(国\)/.test(name), pref = /県道|都道|府道|道道|\(主\)|\(一\)/.test(name); if (country === pref) return null;
-    const all = [...new Set([...name.matchAll(/国道(\d+)号/g)].map((m) => m[1]))]; if (all.length > 1) return null;
+    if (/自動車|高速|旧|沿い|並行|[市町村区]道(?!道(?!路))|農道|林道|\([市町村]\)/.test(name)) return null; // 「国道沿いの市道」のように、国道そのものではない
+    const country = /国道|\(国\)/.test(name), pref = /県道|都道|府道|道道(?!路)|\(主\)|\(一\)/.test(name); if (country === pref) return null;
+    const all = [...new Set([...name.matchAll(/(?:国道|\(国\))(\d+)号/g)].map((m) => m[1]))]; if (all.length > 1) return null;
     return { kind: country ? '国道' : '都道府県道', number: all[0] ?? null };
   }
 
@@ -1689,15 +1690,23 @@ const Road = (() => {
       const n = nodes.push({ x, y, border: [...border] }) - 1, k = key(x, y); links.push(new Map()); cells.has(k) ? cells.get(k).push(n) : cells.set(k, [n]); return n;
     }
     const join = (a, b) => { if (a === b) return; const d = gap(nodes[a], nodes[b]); links[a].set(b, d); links[b].set(a, d); };
-    return { nodes, links, node, join };
+    const around = (p, r) => { const out = []; for (let x = p.x - r; x <= p.x + r + 4; x += 4) for (let y = p.y - r; y <= p.y + r + 4; y += 4) for (const n of cells.get(key(x, y)) ?? []) if (gap(nodes[n], p) <= r) out.push(n); return out; };
+    return { nodes, links, node, join, around };
+  }
+  // 行き止まりと、そのすぐ先にある線との組
+  function gaps(net) {
+    const out = new Map(), add = (a, b, d) => out.has(a) ? out.get(a).push([b, d]) : out.set(a, [[b, d]]);
+    net.links.forEach((l, n) => { if (l.size !== 1) return; for (const m of net.around(net.nodes[n], GAP)) if (m !== n && !l.has(m)) { const d = gap(net.nodes[n], net.nodes[m]); add(n, m, d); add(m, n, d); } });
+    return out;
   }
   // from: [[点, そこまでの道のり], …]  only: 通ってよい点か
-  function walk(net, from, limit, only = () => true) {
+  // loose: 切れ目かもしれない所も渡る
+  function walk(net, from, limit, only = () => true, loose = null) {
     const far = new Map(), back = new Map(), heap = []; // 小さい順に取り出す山
     const push = (v) => { let i = heap.push(v) - 1; while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= v[0]) break; heap[i] = heap[j]; i = j; } heap[i] = v; };
     const pop = () => { const top = heap[0], v = heap.pop(); if (heap.length) { let i = 0; for (;;) { let j = 2 * i + 1; if (j >= heap.length) break; if (j + 1 < heap.length && heap[j + 1][0] < heap[j][0]) j++; if (heap[j][0] >= v[0]) break; heap[i] = heap[j]; i = j; } heap[i] = v; } return top; };
     for (const [n, d] of from) if (d < (far.get(n) ?? Infinity)) { far.set(n, d); push([d, n]); }
-    while (heap.length) { const [d, n] = pop(); if (d > far.get(n) || !only(n)) continue; for (const [m, l] of net.links[n]) { const e = d + l; if (e <= limit && e < (far.get(m) ?? Infinity)) { far.set(m, e); back.set(m, n); push([e, m]); } } }
+    while (heap.length) { const [d, n] = pop(); if (d > far.get(n) || !only(n)) continue; for (const [m, l] of loose?.has(n) ? [...net.links[n], ...loose.get(n)] : net.links[n]) { const e = d + l; if (e <= limit && e < (far.get(m) ?? Infinity)) { far.set(m, e); back.set(m, n); push([e, m]); } } }
     return { far, back };
   }
 
@@ -1726,24 +1735,32 @@ const Road = (() => {
     const feet = [a, b].map((p) => { let best = null, least = NEAR; net.links.forEach((l, i) => l.forEach((_, j) => { if (i > j) return; const q = onto(p, net.nodes[i], net.nodes[j]), g = gap(p, q); if (g < least) { least = g; best = { q, i, j }; } })); return best; });
     if (feet.some((f) => !f)) return { why: '端が道から遠い' };
     const [from, to] = feet.map(({ q, i, j }) => { const n = net.node(q.x, q.y, []); net.join(n, i); net.join(n, j); return n; }); if (from === to) return { why: '端が同じ' };
+    // 端の近くにある線は、選ばなかったほうも全部たどる
+    const close = (p) => net.around(p, NEAR + STEP / 2).map((n) => [n, gap(p, net.nodes[n])]); let loose;
     // 道をたどって届く所のタイルを、もう広がらなくなるまで読む
     for (;;) {
-      const next = [[from, b], [to, a]].flatMap(([n, goal]) => [...walk(net, [[n, 0]], BUDGET * d).far].flatMap(([m, l]) => (net.nodes[m].border.length && l + gap(net.nodes[m], goal) <= BUDGET * d ? net.nodes[m].border : [])).filter((v) => !had.has(id(...v))));
+      loose = gaps(net);
+      const next = [[a, b], [b, a]].flatMap(([p, goal]) => [...walk(net, close(p), BUDGET * d, undefined, loose).far].flatMap(([m, l]) => (net.nodes[m].border.length && l + gap(net.nodes[m], goal) <= BUDGET * d ? net.nodes[m].border : [])).filter((v) => !had.has(id(...v))));
       if (!next.length) break; if (!(await take(next))) return { why: '広すぎる' };
     }
     const { far, back } = walk(net, [[from, 0]], WINDS * d), long = far.get(to); if (long == null) return { why: 'つながらない' };
-    const path = [to]; while (path[0] !== from) path.unshift(back.get(path[0]));
+    const joined = walk(net, [[from, 0]], BUDGET * d).far, path = [to]; while (path[0] !== from) path.unshift(back.get(path[0]));
     const line = path.map((n) => net.nodes[n]), at = path.map((n) => far.get(n));
     // 選んだ道への近さと、その道の上の位置
     const beside = (p) => { let least = Infinity, s = 0; for (let i = 1; i < line.length; i++) { const q = onto(p, line[i - 1], line[i]), g = gap(p, q); if (g < least) { least = g; s = at[i - 1] + (at[i] - at[i - 1]) * q.t; } } return { least, s }; };
     // 違う番号の印だけが道の上にあれば、別の道をたどっている
     const own = signs.filter((s) => s.text === want.number);
     if (want.number && signs.some((s) => s.text !== want.number && beside(s).least < SIGN && !own.some((o) => gap(o, s) < STACK))) return { why: '路線の番号が違う' };
+    // 名前の番号の印が両端の間にあるのに、選んだ道の近くには一つもなければ、本来の道はほかにある
+    const between = (s) => { const t = ((s.x - a.x) * (b.x - a.x) + (s.y - a.y) * (b.y - a.y)) / d ** 2; return t > 0.05 && t < 0.95 && gap(s, a) + gap(s, b) <= WINDS * d; };
+    if (own.some(between) && !own.some((s) => beside(s).least < STACK)) return { why: '路線の番号が違う' };
     // 離れて、また戻る道があれば、どちらを通るのか決められない
     const spots = net.nodes.map(beside), out = (n) => spots[n].least > BESIDE;
+    // 端の近くに、選んだ道とつながらず、離れていく線があれば、どちらの話か決められない
+    const lone = [a, b].flatMap(close).filter(([n]) => !joined.has(n)); if ([...walk(net, lone, BUDGET * d).far.keys()].some(out)) return { why: '端の近くに別の道がある' };
     for (let n = 0; n < spots.length; n++) {
-      if (out(n)) continue; const start = [...net.links[n]].filter(([m]) => out(m)); if (!start.length) continue;
-      for (const [m, l] of walk(net, start, BUDGET * d, out).far) { if (out(m)) continue; const skip = Math.abs(spots[m].s - spots[n].s); if (skip > BESIDE && l <= RIVAL * skip && long - skip + l <= BUDGET * d) return { why: '別の道がある' }; }
+      if (out(n)) continue; const start = [...net.links[n], ...(loose.get(n) ?? [])].filter(([m]) => out(m)); if (!start.length) continue;
+      for (const [m, l] of walk(net, start, BUDGET * d, out, loose).far) { if (out(m)) continue; const skip = Math.abs(spots[m].s - spots[n].s); if (skip > BESIDE && l <= RIVAL * skip && long - skip + l <= BUDGET * d) return { why: '別の道がある' }; }
     }
     return { path: line.map((p) => ({ lon: p.x / unit * 360 - 180, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * p.y / unit))) / rad })) };
   }
@@ -2120,7 +2137,8 @@ function stage(items, frame, { least, reach }, fixed, ink) {
 // 区間を道に沿ってなぞれるなら、その線を件に付ける。一つに決まらない、線を取れない、待たせすぎるときは付けず、両矢印で描く
 async function follow(items) {
   const late = new Promise((done) => setTimeout(done, 8000)), jobs = items.map(async (it) => {
-    const want = it.points.length > 1 && !it.coarse && Road.named(it.name); // 町名までの件は、端の位置が道の上の本当の端ではない if (!want) return null;
+    // 町名までの件は、端の位置が道の上の本当の端ではない
+    const want = it.points.length > 1 && !it.coarse && Road.named(it.name); if (!want) return null;
     try { const { path, why } = await Road.trace(it.points, want, Base.roads); if (why) console.info(`${it.name}: 道をなぞらない（${why}）`); return path ?? null; } catch (e) { console.warn(e); return null; }
   });
   const got = await Promise.all(jobs.map((job) => Promise.race([job, late]))); return items.map((it, i) => (got[i] ? { ...it, track: got[i] } : it));

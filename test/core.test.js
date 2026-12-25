@@ -173,8 +173,9 @@ const BEND = [[42.900, 143.100], [42.900, 143.130], [42.920, 143.130], [42.920, 
 const go = (roads, { ends = ENDS, name = '国道900号甲~乙', signs = [] } = {}) => Road.trace(ends, Road.named(name), Tiles.load(Tiles.cut(roads.map((r) => ({ kind: '国道', ...r })), signs)));
 const metres = (path) => path.slice(1).reduce((v, q, i) => v + Math.hypot((q.lat - path[i].lat) * 111320, (q.lon - path[i].lon) * 111320 * Math.cos(42.91 * Math.PI / 180)), 0);
 test('道: 名前に書かれた種類の道だけを使う。種類がないか、二つ以上あれば、たどらない', () => {
-  a.deepEqual(Road.named('国道249号甲~乙'), { kind: '国道', number: '249' }); a.deepEqual(Road.named('(国)249号甲'), { kind: '国道', number: null }); a.equal(Road.named('(主)甲乙線').kind, '都道府県道'); a.equal(Road.named('道道1号甲').kind, '都道府県道');
-  for (const v of ['甲町~乙町', '市道甲線', '国道249号と道道1号', '国道249号・国道8号', '道東自動車道 甲~乙', '高速自動車国道']) a.equal(Road.named(v), null, v);
+  a.deepEqual(Road.named('国道249号甲~乙'), { kind: '国道', number: '249' }); a.deepEqual(Road.named('(国)249号甲'), { kind: '国道', number: '249' }); a.equal(Road.named('(主)甲乙線').kind, '都道府県道'); a.equal(Road.named('道道1号甲').kind, '都道府県道');
+  a.equal(Road.named('(国)249号甲').number, '249'); a.equal(Road.named('甲町道道1号').kind, '都道府県道');
+  for (const v of ['旧国道249号', '国道沿いの市道', '国道249号に並行する町道', '甲町~乙町', '市道甲線', '国道249号と道道1号', '国道249号・国道8号', '道東自動車道 甲~乙', '高速自動車国道']) a.equal(Road.named(v), null, v);
 });
 test('道: 折れ曲がった道を、タイルをまたいで、端から端までたどる。脇道と別の種類の道には入らない', async () => {
   const spur = { line: [[42.910, 143.130], [42.910, 143.150]] }, short = { kind: '都道府県道', line: [[42.900, 143.105], [42.920, 143.155]] };
@@ -191,6 +192,14 @@ test('道: どの道か決められないときは、たどらない', async () 
   a.equal(await why([{ line: BEND }], { signs: [{ text: '901', at: [42.910, 143.130] }, { text: '900', at: [42.911, 143.130] }] }), undefined, '重なった路線は、番号が並ぶ');
   a.equal(await why([{ line: [[42.900, 143.100], [42.900, 143.500]] }], { ends: [{ lat: 42.900, lon: 143.105 }, { lat: 42.900, lon: 143.495 }] }), undefined);
   a.equal(await why([{ line: [[42.900, 143.100], [42.900, 145.500]] }], { ends: [{ lat: 42.900, lon: 143.105 }, { lat: 42.900, lon: 145.495 }] }), '広すぎる');
+});
+test('道: 本来の道が途中で切れているか、端の近くに二本あれば、もう一本のほうをなぞらない', async () => {
+  const cutoff = [{ line: [[42.900, 143.100], [42.900, 143.110], [42.900, 143.129]] }, { line: [[42.900, 143.1291], [42.900, 143.150], [42.900, 143.160]] }], round = { line: [[42.900, 143.110], [42.9065, 143.110], [42.9065, 143.150], [42.900, 143.150]] }, ends = [{ lat: 42.900, lon: 143.105 }, { lat: 42.900, lon: 143.155 }];
+  a.equal((await go([...cutoff, round], { ends })).why, '別の道がある');
+  const wide = [{ line: [[42.900, 143.100], [42.900, 143.110], [42.900, 143.127]] }, { line: [[42.900, 143.133], [42.900, 143.150], [42.900, 143.160]] }]; a.equal((await go([...wide, round], { ends, signs: [{ text: '900', at: [42.900, 143.125] }] })).why, '路線の番号が違う');
+  // 端から 25m と 35m に、つながらない二本
+  const near = { line: [[42.90022, 143.100], [42.90022, 143.160]] }, bow = { line: [[42.89969, 143.100], [42.89969, 143.108], [42.889, 143.115], [42.889, 143.145], [42.89969, 143.152], [42.89969, 143.160]] }; a.match((await go([near, bow], { ends })).why, /別の道がある/);
+  a.match((await go([near, { line: [[42.89969, 143.100], [42.89969, 143.106], [42.880, 143.106]] }], { ends })).why, /端の近くに/);
 });
 test('道: 上下線に分かれた道は、一本とみなしてたどる', async () => {
   const up = [[42.900, 143.110], [42.9003, 143.112], [42.9003, 143.120], [42.900, 143.122]]; a.ok((await go([{ line: BEND }, { line: up }])).path);

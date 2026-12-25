@@ -26,7 +26,8 @@ function stage(items, frame, { least, reach }, fixed, ink) {
 // 区間を道に沿ってなぞれるなら、その線を件に付ける。一つに決まらない、線を取れない、待たせすぎるときは付けず、両矢印で描く
 async function follow(items) {
   const late = new Promise((done) => setTimeout(done, 8000)), jobs = items.map(async (it) => {
-    const want = it.points.length > 1 && !it.coarse && Road.named(it.name); // 町名までの件は、端の位置が道の上の本当の端ではない if (!want) return null;
+    // 町名までの件は、端の位置が道の上の本当の端ではない
+    const want = it.points.length > 1 && !it.coarse && Road.named(it.name); if (!want) return null;
     try { const { path, why } = await Road.trace(it.points, want, Base.roads); if (why) console.info(`${it.name}: 道をなぞらない（${why}）`); return path ?? null; } catch (e) { console.warn(e); return null; }
   });
   const got = await Promise.all(jobs.map((job) => Promise.race([job, late]))); return items.map((it, i) => (got[i] ? { ...it, track: got[i] } : it));
