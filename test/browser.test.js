@@ -17,11 +17,13 @@ let chrome;
 before(async () => { if (!skip) chrome = await chromium.launch({ executablePath: process.env.CHROME, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); });
 after(() => chrome?.close());
 
+// book: 道の線を束ねた物。なければ、配信元が止まっている
 // sheet, height: 配信元の振る舞い。(z, x, y, 何回目) から HTTP の番号を返す
-async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, phone = null, before = null, html = HTML } = {}) {
+async function open(hash, { sheet = () => 200, height = () => 200, size = [1200, 850], land = HEIGHT, book = null, phone = null, before = null, html = HTML } = {}) {
   const page = await chrome.newPage({ viewport: { width: size[0], height: size[1] }, ...(phone && { screen: phone, isMobile: true, hasTouch: true }) }), seen = {}; if (before) await page.addInitScript(before);
   await page.route('**/*', (route) => {
-    const url = route.request().url(); if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+    const url = route.request().url(); if (url.endsWith('.pmtiles')) { seen[url] = (seen[url] ?? 0) + 1; const [, from, to] = /(\d+)-(\d+)/.exec(route.request().headers().range); return book ? route.fulfill({ status: 206, headers: { 'access-control-allow-origin': '*' }, body: book.subarray(Number(from), Number(to) + 1) }) : route.fulfill({ status: 503, headers: { 'access-control-allow-origin': '*' }, body: '' }); }
+    if (url.startsWith('https://hikidashi.test/')) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
     const n = seen[url] = (seen[url] ?? 0) + 1, [z, x, y] = url.replace(/\.\w+$/, '').split('/').slice(-3).map(Number), high = url.includes('mapterhorn'), status = (high ? height : sheet)(z, x, y, n);
     route.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, contentType: 'image/png', body: status === 200 ? (high ? land : MAP) : '' });
   });
@@ -226,4 +228,20 @@ test('動かした図を立体にすると、枠の中の縮尺を消し、範�
 test('動かして印が四角書きに重なったら、枠の中で断る', opts, async () => {
   const p = await open(HEAD + ROWS), z = await p.evaluate(() => { const m = core.view.map, s = core.now.spots[1][0]; m.panBy([s.x - 60, s.y - 30], { animate: false }); return 1; }); a.equal(z, 1);
   await p.waitForFunction(() => /四角書きに重なって/.test(document.getElementById('busy').textContent), null, { timeout: 15000 }); await p.evaluate(() => core.home()); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 }); await p.close();
+});
+
+const Tiles = require('./tiles.js'), BEND = [[42.900, 143.090], [42.900, 143.130], [42.930, 143.130], [42.930, 143.170]], SECTION = '国道900号甲~乙@42.9000,143.1000~42.9300,143.1600:通行止め/丙町@42.9150,143.1600:孤立約30人/以上';
+test('区間: 道が一つに決まれば、折れ曲がった道に沿ってなぞる。動かしても立体でも地図に合い、戻すと元の図になる', opts, async () => {
+  const p = await open(HEAD + SECTION, { book: Tiles.bundle(Tiles.cut([{ kind: '国道', line: BEND }])) }), all = () => p.evaluate(() => (document.getElementById('lead').innerHTML + document.getElementById('figure').innerText).replaceAll(' style=""', '')), first = await all();
+  a.equal(await p.evaluate(() => document.querySelectorAll('#lead polygon').length), 0); a.match(await note(p), /道に沿った太い線は/); a.doesNotMatch(await note(p), /両矢印/); a.match(await p.textContent('#source'), /最適化ベクトルタイル/); a.equal(await p.evaluate(() => core.plan.missing.length), 0);
+  const fits = () => p.evaluate((bend) => { const q = bend.map(([lat, lon]) => core.view.map.project([lon, lat])), beam = core.now.still[0].beam; return Math.max(...q.slice(1, 3).map((v) => Math.min(...beam.map((b) => Math.hypot(b.x - v.x, b.y - v.y))))); }, BEND);
+  const calm = async () => { await p.waitForTimeout(900); await p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 15000 }); };
+  a.ok(await fits() < 2, '曲がり角が、地図の道の角に合う');
+  await p.evaluate(async () => { await core.raise(0.1); }); a.equal(await p.evaluate(() => document.querySelectorAll('#lead polygon').length), 0); await p.evaluate(() => core.settle(0.1)); await calm(); a.equal(await all(), first);
+  await p.evaluate(() => core.view.map.jumpTo({ center: [143.130, 42.915], zoom: core.view.map.getZoom() + 1.5 })); await calm(); a.ok(await fits() < 2); a.equal((await p.textContent('#lead')).match(/続く/g).length, 2);
+  await p.evaluate(() => core.home()); await calm(); a.equal(await all(), first); await p.close();
+});
+test('区間: 道が決まらない、道の線を取れない、町名までしかわからないときは、両矢印のまま図を出す', opts, async () => {
+  const two = Tiles.bundle(Tiles.cut([{ kind: '国道', line: BEND }, { kind: '国道', line: [[42.900, 143.105], [42.930, 143.105], [42.930, 143.130]] }])), one = Tiles.bundle(Tiles.cut([{ kind: '国道', line: BEND }]));
+  for (const [hash, book] of [[SECTION, two], [SECTION, null], [SECTION.replace('通行止め/', '通行止め:町名まで/'), one], [SECTION.replace('国道900号', '市道'), one]]) { const p = await open(HEAD + hash, { book }); a.equal(await said(p), ''); a.ok(await p.evaluate(() => document.querySelectorAll('#lead polygon').length) > 0); a.match(await note(p), /道の形は示しません/); a.doesNotMatch(await p.textContent('#source'), /最適化/); await p.close(); }
 });

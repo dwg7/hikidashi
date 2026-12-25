@@ -166,3 +166,48 @@ test('位置図: 1/5万より小さい縮尺には付けない。印と区間を
   a.deepEqual(Inset.corner(size, [], [], []), { x: 1200 - w - 10, y: 10, w, h }); a.equal(Inset.corner(size, [{ x: 1100, y: 60 }], [], []).x, 10);
   a.equal(Inset.corner(size, [], [[{ x: 0, y: 100 }, { x: 1200, y: 100 }], [{ x: 0, y: 700 }, { x: 1200, y: 700 }]], []), null);
 });
+
+const Road = require('../src/road.js'), Mvt = require('../src/mvt.js'), Archive = require('../src/archive.js'), Tiles = require('./tiles.js');
+// 架空の道。緯度 42.90 から 42.94、経度 143.10 から 143.16 のあたり。折れ曲がり、いくつものタイルをまたぐ
+const BEND = [[42.900, 143.100], [42.900, 143.130], [42.920, 143.130], [42.920, 143.160]], ENDS = [{ lat: 42.900, lon: 143.105 }, { lat: 42.920, lon: 143.155 }];
+const go = (roads, { ends = ENDS, name = '国道900号甲~乙', signs = [] } = {}) => Road.trace(ends, Road.named(name), Tiles.load(Tiles.cut(roads.map((r) => ({ kind: '国道', ...r })), signs)));
+const metres = (path) => path.slice(1).reduce((v, q, i) => v + Math.hypot((q.lat - path[i].lat) * 111320, (q.lon - path[i].lon) * 111320 * Math.cos(42.91 * Math.PI / 180)), 0);
+test('道: 名前に書かれた種類の道だけを使う。種類がないか、二つ以上あれば、たどらない', () => {
+  a.deepEqual(Road.named('国道249号甲~乙'), { kind: '国道', number: '249' }); a.deepEqual(Road.named('(国)249号甲'), { kind: '国道', number: null }); a.equal(Road.named('(主)甲乙線').kind, '都道府県道'); a.equal(Road.named('道道1号甲').kind, '都道府県道');
+  for (const v of ['甲町~乙町', '市道甲線', '国道249号と道道1号', '国道249号・国道8号', '道東自動車道 甲~乙', '高速自動車国道']) a.equal(Road.named(v), null, v);
+});
+test('道: 折れ曲がった道を、タイルをまたいで、端から端までたどる。脇道と別の種類の道には入らない', async () => {
+  const spur = { line: [[42.910, 143.130], [42.910, 143.150]] }, short = { kind: '都道府県道', line: [[42.900, 143.105], [42.920, 143.155]] };
+  const { path } = await go([{ line: BEND }, spur, short]); a.ok(Math.abs(metres(path) - (0.05 * 111320 * Math.cos(42.91 * Math.PI / 180) + 0.02 * 111320)) < 30);
+  for (const p of path) a.ok(Math.abs(p.lat - 42.9) < 1e-5 || Math.abs(p.lat - 42.92) < 1e-5 || Math.abs(p.lon - 143.13) < 1e-5); a.ok(Math.abs(path[0].lon - 143.105) < 1e-5); a.ok(Math.abs(path.at(-1).lon - 143.155) < 1e-5);
+});
+test('道: どの道か決められないときは、たどらない', async () => {
+  const why = async (...v) => (await go(...v)).why;
+  a.equal(await why([{ line: BEND }, { line: [[42.900, 143.110], [42.920, 143.110], [42.920, 143.130]] }]), '別の道がある'); // 四角い街区の、反対側の二辺
+  a.equal(await why([{ line: BEND.slice(0, 2) }, { line: BEND.slice(2) }]), 'つながらない');
+  a.equal(await why([{ line: BEND.slice(0, 2) }, { line: BEND.slice(1, 3), code: 2721 }, { line: BEND.slice(2) }].map((r) => (r.code ? { ...r, kind: '市区町村道等' } : r))), 'つながらない');
+  a.equal(await why([{ line: BEND }], { ends: [{ lat: 42.901, lon: 143.105 }, ENDS[1]] }), '端が道から遠い');
+  a.equal(await why([{ line: BEND }], { signs: [{ text: '901', at: [42.910, 143.130] }] }), '路線の番号が違う');
+  a.equal(await why([{ line: BEND }], { signs: [{ text: '901', at: [42.910, 143.130] }, { text: '900', at: [42.911, 143.130] }] }), undefined, '重なった路線は、番号が並ぶ');
+  a.equal(await why([{ line: [[42.900, 143.100], [42.900, 143.500]] }], { ends: [{ lat: 42.900, lon: 143.105 }, { lat: 42.900, lon: 143.495 }] }), undefined);
+  a.equal(await why([{ line: [[42.900, 143.100], [42.900, 145.500]] }], { ends: [{ lat: 42.900, lon: 143.105 }, { lat: 42.900, lon: 145.495 }] }), '広すぎる');
+});
+test('道: 上下線に分かれた道は、一本とみなしてたどる', async () => {
+  const up = [[42.900, 143.110], [42.9003, 143.112], [42.9003, 143.120], [42.900, 143.122]]; a.ok((await go([{ line: BEND }, { line: up }])).path);
+});
+test('道: 束ねたタイルから、道の線と番号の印を読む。目次が二段でも読め、ない所は null', async () => {
+  const tiles = Tiles.cut([{ kind: '国道', line: BEND }], [{ text: '900', at: [42.910, 143.130] }]);
+  for (const deep of [false, true]) {
+    const body = Tiles.bundle(tiles, deep), book = Archive.create(async (at, size) => new Uint8Array(body.subarray(at, at + size))); let roads = 0, signs = 0;
+    for (const [k, t] of tiles) { const got = await book.tile(14, ...k.split(',').map(Number)), r = Mvt.read(got, 'RdCL'), s = Mvt.read(got, 'Anno'); a.deepEqual(r.map((f) => f.parts), t.roads.map((f) => f.parts)); a.ok(r.every((f) => f.at.vt_rdctg === '国道' && f.at.vt_code === 2701)); roads += r.length; signs += s.filter((f) => f.at.vt_text === '900').length; }
+    a.ok(roads > 3); a.equal(signs, 1); a.equal(await book.tile(14, 1, 1), null);
+  }
+  await a.rejects(Archive.create(async () => new Uint8Array(200)).tile(14, 1, 1));
+});
+test('区間: 道の線を渡すと矢印の代わりになぞり、枠で隠さない。枠の外へ出た所で切れたことがわかる', () => {
+  const size = { w: 1200, h: 800 }, track = [{ x: 200, y: 200 }, { x: 200, y: 500 }, { x: 201, y: 500.2 }, { x: 800, y: 500 }], ends = [track[0], track.at(-1)];
+  const items = [{ ends, track, marks: ends, group: 0 }, { ends: null, marks: [{ x: 350, y: 500 }], group: 0 }], [s] = Span.pick(items, size, 28);
+  a.equal(s.traced, true); a.equal(s.beam.length, 3, '見た目の変わらない点は省く'); a.ok(Math.hypot(s.mid.x - 350, s.mid.y - 500) > 20, 'ほかの印から離して札を付ける'); a.deepEqual({ ...Span.shape(ends, s.way, track), way: s.way }, s);
+  const { boxes, missing } = Layout.solve(items.map((it, i) => ({ marks: i ? it.marks : [s.mid], posts: i ? undefined : s.posts, beam: i ? undefined : s.beam, w: 130, h: 50, group: 0 })), size); a.equal(missing.length, 0); for (const b of boxes) for (const [p, q] of Span.lines(s)) a.equal(Layout.through(p, q, b, 5), false);
+  a.deepEqual(Span.cuts(s, size), []); const small = { w: 600, h: 800 }; a.deepEqual(Span.cuts(s, small).map((p) => Math.round(p.x)), [600]); a.ok(Span.middle(s, small).x <= 600); a.equal(Span.middle(s, { w: 100, h: 100 }), null); a.deepEqual(Span.cuts({ beam: [{ x: -50, y: 900 }, { x: 300, y: 900 }, { x: 300, y: -40 }, { x: 900, y: -40 }], traced: true }, { w: 600, h: 800 }).map((p) => [Math.round(p.x), Math.round(p.y)]), [[300, 800], [300, 0]], '折れ点が枠の中になくても');
+});
