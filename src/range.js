@@ -6,7 +6,7 @@ const Range = (() => {
   const style = (scale) => (scale >= LINE * 0.999 ? 'line' : scale < TOWN * 0.999 ? 'town' : 'full');
   const NEAR = 50000; // 町名までしかわからない件がある図は、担当者が動かしても、これより大きく見せない。町の代表の位置が、起きた場所に見えてしまう
   const EDGE = 30;
-  const marks = (items) => items.flatMap((it) => it.points);
+  const marks = (items) => items.flatMap((it) => [...it.points, ...(it.track ?? [])]); // 道が両端より外へふくらむ区間も、図に収める
   // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
   const base = (items) => { const first = items.filter((it) => it.group === 0); return marks(first.length ? first : items); };
   function holds(points, frame) {

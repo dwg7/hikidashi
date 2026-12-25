@@ -1224,7 +1224,7 @@ const Range = (() => {
   const style = (scale) => (scale >= LINE * 0.999 ? 'line' : scale < TOWN * 0.999 ? 'town' : 'full');
   const NEAR = 50000; // 町名までしかわからない件がある図は、担当者が動かしても、これより大きく見せない。町の代表の位置が、起きた場所に見えてしまう
   const EDGE = 30;
-  const marks = (items) => items.flatMap((it) => it.points);
+  const marks = (items) => items.flatMap((it) => [...it.points, ...(it.track ?? [])]); // 道が両端より外へふくらむ区間も、図に収める
   // 中心は初めからある件で決める。足した件は、図に入る限り、図を動かさない
   const base = (items) => { const first = items.filter((it) => it.group === 0); return marks(first.length ? first : items); };
   function holds(points, frame) {
@@ -1334,7 +1334,7 @@ if (typeof module !== 'undefined') module.exports = Spread;
 // 良さ（小さいほど良い）: 下敷きの大事な所を隠さない。線は短い。
 // 乱数も時刻も使わないので、同じ入力なら同じ配置になる。
 const Layout = (() => {
-  const LOOSE = { GAP: 6, STEP: 12, CLEAR: 13, THIN: 9, HUG: 5 }, TIGHT = { GAP: 4, STEP: 8, CLEAR: 10, THIN: 7, HUG: 3.5 };
+  const LOOSE = { GAP: 6, STEP: 12, CLEAR: 13, THIN: 9, HUG: 5 }, TIGHT = { GAP: 4, STEP: 8, CLEAR: 10, THIN: 7, HUG: 3.5 }, ON = 6;
   const hit = (a, b, g = 0) => a.x < b.x + b.w + g && b.x < a.x + a.w + g && a.y < b.y + b.h + g && b.y < a.y + a.h + g;
   const near = (p, r) => ({ x: Math.max(r.x, Math.min(r.x + r.w, p.x)), y: Math.max(r.y, Math.min(r.y + r.h, p.y)) });
   const side = (a, b, c) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
@@ -1348,7 +1348,7 @@ const Layout = (() => {
   // ink: { step, cols, rows, sum } 下敷きの大事さの積算表。sum[(行)*(cols+1)+(列)]
   const inkOf = (ink, r) => { if (!ink) return 0; const c = (v, n) => Math.max(0, Math.min(n, Math.round(v / ink.step))), w = ink.cols + 1; const x0 = c(r.x, ink.cols), x1 = c(r.x + r.w, ink.cols), y0 = c(r.y, ink.rows), y1 = c(r.y + r.h, ink.rows); return ink.sum[y1 * w + x1] - ink.sum[y0 * w + x1] - ink.sum[y1 * w + x0] + ink.sum[y0 * w + x0]; };
 
-  // items: [{ marks: [{x,y}], w, h, group, posts, beam }] posts と beam は区間の件だけ: 両端の線と両矢印。枠でもほかの線でも隠さない
+  // items: [{ marks: [{x,y}], w, h, group, posts, beam }] posts と beam は区間の件だけ: 両端の線と、両矢印か道をなぞった折れ線。枠でもほかの線でも隠さない
   //  frame: { w, h }  fixed: [{x,y,w,h}]  upright: 立体用。枠を印の真上に立てる
   // avoid: [{x,y,w,h}] 枠では隠さないが、線は通ってよい小さな物
   // tight: 件数が多く文字を小さくした図。間を詰める  quick: 混んでいても詰め直さない（縮尺や中心の見当を付けるとき）
@@ -1360,7 +1360,7 @@ const Layout = (() => {
     const diag = Math.hypot(frame.w, frame.h), group = (i) => items[i].group ?? 0, s = items.map(() => null), tried = items.map(() => 0);
     const gone = items.map(() => false);
     const all = items.flatMap((it, i) => it.marks.map((m) => ({ ...m, i }))), last = Math.max(0, ...items.map((_, i) => group(i)));
-    const bars = items.flatMap((it, i) => [...(it.posts ?? []).map(([a, b]) => ({ a, b, i, post: true })), ...(it.beam ? [{ a: it.beam[0], b: it.beam[1], i }] : [])]);
+    const bars = items.flatMap((it, i) => [...(it.posts ?? []).map(([a, b]) => ({ a, b, i, post: true })), ...(it.beam ?? []).slice(1).map((b, n) => ({ a: it.beam[n], b, i }))]);
     let marks = [], rods = [];
 
     // その枠を、ほかの枠と関係なく置けるか。置けるなら線と点数を付ける
@@ -1371,7 +1371,7 @@ const Layout = (() => {
       const lines = it.marks.map((m) => [m, near(m, r)]);
       if (lines.some(([a, b]) => marks.some((m) => m.i !== i && m.x > Math.min(a.x, b.x) - THIN && m.x < Math.max(a.x, b.x) + THIN && m.y > Math.min(a.y, b.y) - THIN && m.y < Math.max(a.y, b.y) + THIN && toLine(m, a, b) < Math.min(THIN, 0.6 * Math.hypot(m.x - a.x, m.y - a.y))) || fixed.some((f) => through(a, b, f)))) return null;
       // 自分の矢印には線を付けるが、端の線は横切らない
-      if (rods.some(({ a, b, i: j, post }) => through(a, b, r, GAP) || ((j !== i || post) && lines.some(([c, d]) => cross(c, d, a, b))))) return null;
+      if (rods.some(({ a, b, i: j, post }) => through(a, b, r, GAP) || ((j !== i || post) && lines.some(([c, d]) => cross(c, d, a, b) && (post || toLine(c, a, b) > ON))))) return null; // 区間の線の上にある印からは、どちらの側へも引ける
       const mean = (f) => lines.reduce((v, l) => v + f(l), 0) / lines.length;
       const lean = upright ? mean(([a]) => Math.abs(x + it.w / 2 - a.x) + 2 * Math.max(0, y + it.h + 20 - a.y)) : 0;
       // 枠と線をすべて囲む範囲。離れた二つを早く見分けるため
@@ -1459,38 +1459,71 @@ const Layout = (() => {
 })();
 if (typeof module !== 'undefined') module.exports = Layout;
 
-// 区間: 二つの端を、両端から立てた線と両矢印で見せる形を決める。道の形は知らないので、なぞらない。地図も意味も知らない。
+// 区間: 二つの端を、両端から立てた線と両矢印で見せる形を決める。道の形(track)を渡されたら、矢印の代わりに、その線をなぞる。地図も意味も知らない。
 const Span = (() => {
   const layout = typeof require === 'function' ? require('./layout.js') : Layout;
   const LEAST = 8 / 150; // 幅 15cm の図で 8mm。両端がこれより近ければ、矢印が潰れるので印一つにする
   const TAIL = 5; // 端の線が、矢印より先へ出る長さ
   const long = ([a, b], size) => Math.hypot(a.x - b.x, a.y - b.y) >= LEAST * size.w;
-  // way: 端からどれだけ離して矢印を引くか。正負で、どちらの側かを表す
-  function shape([a, b], way) {
+  const TICK = 9; // なぞった線の端に立てる、短い線の長さの半分
+  // 見た目が変わらない範囲で、折れ線の点を減らす
+  function thin(line, slack = 0.8) {
+    if (line.length < 3) return line;
+    let far = 0, cut = 0; for (let i = 1; i < line.length - 1; i++) { const d = layout.toLine(line[i], line[0], line.at(-1)); if (d > far) { far = d; cut = i; } }
+    return far <= slack ? [line[0], line.at(-1)] : [...thin(line.slice(0, cut + 1), slack).slice(0, -1), ...thin(line.slice(cut), slack)];
+  }
+  const pairs = (line) => line.slice(1).map((q, i) => [line[i], q]);
+  // 折れ線の、割合 t (0から1) の所
+  function along(line, t) {
+    const all = pairs(line), size = all.map(([a, b]) => Math.hypot(b.x - a.x, b.y - a.y)); let left = t * size.reduce((v, l) => v + l, 0);
+    for (const [i, [a, b]] of all.entries()) { if (left <= size[i] || i === all.length - 1) { const u = size[i] ? Math.min(1, left / size[i]) : 0; return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }; } left -= size[i]; }
+  }
+  // way: 矢印なら、端からどれだけ離して引くか。正負で、どちらの側かを表す。なぞった線なら、札の線を付ける所(割合)
+  function shape([a, b], way, track = null) {
+    if (track) {
+      const beam = thin(track), post = (p, q) => { const l = Math.hypot(q.x - p.x, q.y - p.y) || 1, n = { x: -(q.y - p.y) / l * TICK, y: (q.x - p.x) / l * TICK }; return [{ x: p.x - n.x, y: p.y - n.y }, { x: p.x + n.x, y: p.y + n.y }]; };
+      return { beam, posts: [post(beam[0], beam[1]), post(beam.at(-1), beam.at(-2))], mid: along(beam, way), traced: true };
+    }
     const l = Math.hypot(b.x - a.x, b.y - a.y) || 1, n = { x: -(b.y - a.y) / l, y: (b.x - a.x) / l }, off = (p, d) => ({ x: p.x + n.x * d, y: p.y + n.y * d });
     const beam = [off(a, way), off(b, way)], end = way + Math.sign(way) * TAIL;
     return { beam, posts: [[a, off(a, end)], [b, off(b, end)]], mid: { x: (beam[0].x + beam[1].x) / 2, y: (beam[0].y + beam[1].y) / 2 } };
   }
   // 図に見えている部分の真ん中。札はここに付ける。見えていなければ null
-  function middle({ beam: [a, b], mid }, { w, h }) {
+  function middle({ beam, mid, traced }, { w, h }) {
+    const inside = (p) => p.x >= 0 && p.y >= 0 && p.x <= w && p.y <= h, [a, b] = beam;
+    if (traced) {
+      if (inside(mid)) return mid;
+      const dots = Array.from({ length: 201 }, (_, i) => along(beam, i / 200)); let best = [], run = []; // いちばん長く続けて見えている所の真ん中
+      for (const p of dots) { if (inside(p)) run.push(p); else run = []; if (run.length > best.length) best = run; } return best[best.length >> 1] ?? null;
+    }
     let t0 = 0, t1 = 1;
     for (const [p, d, hi] of [[a.x, b.x - a.x, w], [a.y, b.y - a.y, h]]) { if (Math.abs(d) < 1e-9) { if (p < 0 || p > hi) return null; continue; } const u = -p / d, v = (hi - p) / d; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); }
     if (t0 >= t1) return null; const t = (t0 + t1) / 2; return t0 === 0 && t1 === 1 ? mid : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
   }
   // 枠の外へ続く端ごとに、枠の縁と、続く向き
-  function cuts({ beam: [a, b] }, { w, h }) {
+  function cuts({ beam, traced }, { w, h }) {
+    const [a, b] = beam;
     const out = (p) => p.x < 0 || p.y < 0 || p.x > w || p.y > h, edge = (p, q) => { let t = 0; for (const [s, d, hi] of [[p.x, q.x - p.x, w], [p.y, q.y - p.y, h]]) if (Math.abs(d) > 1e-9) t = Math.max(t, Math.min(-s / d, (hi - s) / d)); const l = Math.hypot(p.x - q.x, p.y - q.y) || 1; return { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, }; };
+    // なぞった線は、端からたどって初めて枠に入る所。折れ点が枠の中に一つもないこともある
+    if (traced) return [beam, [...beam].reverse()].flatMap((line) => { if (!out(line[0])) return []; const hit = pairs(line).find(([p, q]) => layout.through(p, q, { x: 0, y: 0, w, h })); return hit ? [edge(...hit)] : []; });
     return [[a, b], [b, a]].flatMap(([p, q]) => (out(p) ? [edge(p, q)] : []));
   }
-  const lines = (s) => [s.beam, ...s.posts];
-  // items: [{ ends: [{x,y},{x,y}] か null, marks: [{x,y}], group, off }] 区間でない件は ends が null
+  const lines = (s) => [...pairs(s.beam), ...s.posts];
+  // items: [{ ends: [{x,y},{x,y}] か null, track, marks: [{x,y}], group, off }] 区間でない件は ends が null
   // 矢印が、ほかの印、ほかの区間、備品、下敷きの大事な所をなるべく避ける側を選ぶ。後から足した件は見ないので、足しても矢印は動かない
   function pick(items, size, reach, { fixed = [], ink = null } = {}) {
-    const out = items.map(() => null), order = items.map((_, i) => i).filter((i) => items[i].ends).sort((a, b) => items[a].group - items[b].group || a - b);
+    const out = items.map(() => null), order = items.map((_, i) => i).filter((i) => items[i].ends).sort((a, b) => items[a].group - items[b].group || !items[a].track - !items[b].track || a - b); // なぞった線は動かせないので、先に決める
     for (const i of order) {
       const g = items[i].group, seen = (j) => j !== i && items[j].group <= g && !(items[j].off && items[j].group < g);
       const others = items.flatMap((it, j) => (seen(j) ? it.marks : [])), taken = out.flatMap((s, j) => (s && seen(j) ? lines(s) : []));
       let least = Infinity;
+      if (items[i].track) {
+        for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]) { // 札の線を付ける所。ほかの印や備品に近い所は避ける
+          const s = shape(items[i].ends, t, items[i].track), m = s.mid, r = { x: m.x - 1, y: m.y - 1, w: 2, h: 2 }, cost = 20 * Math.abs(t - 0.5) + 30 * others.filter((q) => Math.hypot(q.x - m.x, q.y - m.y) < 0.8 * reach).length + (fixed.some((f) => layout.hit(r, f, 8)) || m.x < 8 || m.y < 8 || m.x > size.w - 8 || m.y > size.h - 8 ? 200 : 0);
+          if (cost < least - 1e-9) { least = cost; out[i] = { ...s, way: t }; }
+        }
+        continue;
+      }
       for (const far of [1, 1.7, 2.4]) for (const side of [-1, 1]) {
         const s = shape(items[i].ends, side * far * reach), own = lines(s); let cost = 4 * far;
         for (const p of [...s.beam, ...s.posts.map((v) => v[1])]) if (p.x < 8 || p.y < 8 || p.x > size.w - 8 || p.y > size.h - 8) cost += 200;
@@ -1506,7 +1539,7 @@ const Span = (() => {
     }
     return out;
   }
-  return { long, shape, pick, middle, cuts, lines };
+  return { long, shape, pick, middle, cuts, lines, pairs, along };
 })();
 if (typeof module !== 'undefined') module.exports = Span;
 
@@ -1526,6 +1559,215 @@ const Inset = (() => {
 })();
 if (typeof module !== 'undefined') module.exports = Inset;
 
+// ベクトルタイルを読む: 一つの層の、線や点と、その性質を取り出す。中身の意味は知らない。
+// 形式は Mapbox Vector Tile 2 (https://github.com/mapbox/vector-tile-spec)
+const Mvt = (() => {
+  // 返すのは [{ at: 性質, parts: [[[x, y], …], …] }]。x と y は、タイルの左上を 0、右下を 1 とする
+  function read(buffer, layer) {
+    const b = new Uint8Array(buffer), view = new DataView(b.buffer, b.byteOffset, b.length), text = new TextDecoder(); let p = 0;
+    const num = () => { let v = 0, m = 1, c; do { if (p >= b.length) throw new Error('ベクトルタイルが途中で切れています'); c = b[p++]; v += (c & 127) * m; m *= 128; } while (c > 127); return v; };
+    const zig = (n) => (n % 2 ? -(n + 1) / 2 : n / 2), string = (end) => text.decode(b.subarray(p, end)), numbers = (end) => { const out = []; while (p < end) out.push(num()); return out; };
+    // 項目を順に渡す。長さのある項目は終わりの位置 end を、そうでない項目は値 v を渡す
+    function each(end, f) {
+      while (p < end) {
+        const tag = num(), id = Math.floor(tag / 8), kind = tag % 8;
+        if (kind === 2) { const n = num(), next = p + n; if (next > end) throw new Error('ベクトルタイルが途中で切れています'); f(id, next); p = next; }
+        else if (kind === 0) f(id, null, num());
+        else if (kind === 5) { f(id, null, view.getFloat32(p, true)); p += 4; }
+        else if (kind === 1) { f(id, null, view.getFloat64(p, true)); p += 8; }
+        else throw new Error('ベクトルタイルを読めません');
+      }
+    }
+    function shape(cmds, extent) {
+      const parts = []; let x = 0, y = 0;
+      for (let i = 0; i < cmds.length;) { const c = cmds[i] % 8, n = Math.floor(cmds[i++] / 8); if (c === 7) continue; for (let k = 0; k < n; k++) { x += zig(cmds[i++]); y += zig(cmds[i++]); if (c === 1) parts.push([]); parts.at(-1).push([x / extent, y / extent]); } }
+      return parts;
+    }
+    const out = [];
+    each(b.length, (id, end) => {
+      if (id !== 3) return;
+      let name = '', extent = 4096; const keys = [], values = [], found = [];
+      each(end, (k, e, v) => {
+        if (k === 1) name = string(e); else if (k === 3) keys.push(string(e)); else if (k === 5) extent = v;
+        else if (k === 4) { let got; each(e, (t, e2, w) => { got = t === 1 ? string(e2) : t === 6 ? zig(w) : t === 7 ? Boolean(w) : w; }); values.push(got); }
+        else if (k === 2) { const f = { tags: [], cmds: [] }; each(e, (t, e2) => { if (t === 2) f.tags = numbers(e2); else if (t === 4) f.cmds = numbers(e2); }); found.push(f); }
+      });
+      if (name === layer) for (const f of found) { const at = {}; for (let i = 0; i < f.tags.length; i += 2) at[keys[f.tags[i]]] = values[f.tags[i + 1]]; out.push({ at, parts: shape(f.cmds, extent) }); }
+    });
+    return out;
+  }
+  return { read };
+})();
+if (typeof module !== 'undefined') module.exports = Mvt;
+
+// 束ねたタイル(PMTiles 3)から、一枚ずつ取り出す。中身の意味は知らない。
+// 形式は https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md 。get(始まり, 長さ) は、束の一部をバイト列で返す関数
+const Archive = (() => {
+  const HEAD = 16384, GZIP = 2, PLAIN = 1; // 先頭の 16KB に、見出しと、いちばん上の目次がある
+  const fault = () => new Error('束ねたタイルを読めません');
+  async function open(bytes, how) {
+    if (how === PLAIN) return bytes; if (how !== GZIP) throw fault();
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+  // タイルの通し番号。同じズームの中は、ヒルベルト曲線の順
+  function number(z, x, y) {
+    let d = (4 ** z - 1) / 3;
+    for (let s = 2 ** (z - 1); s >= 1; s /= 2) { const rx = Math.floor(x / s) % 2, ry = Math.floor(y / s) % 2; d += s * s * ((3 * rx) ^ ry); x %= s; y %= s; if (!ry) { if (rx) { x = s - 1 - x; y = s - 1 - y; } [x, y] = [y, x]; } }
+    return d;
+  }
+  function list(bytes) {
+    let p = 0; const num = () => { let v = 0, m = 1, c; do { if (p >= bytes.length) throw fault(); c = bytes[p++]; v += (c & 127) * m; m *= 128; } while (c > 127); return v; };
+    const n = num(), out = Array.from({ length: n }, () => ({})); let id = 0;
+    for (const e of out) e.id = id += num(); for (const e of out) e.run = num(); for (const e of out) e.size = num();
+    out.forEach((e, i) => { const v = num(); e.at = v ? v - 1 : out[i - 1].at + out[i - 1].size; }); return out;
+  }
+  function create(get) {
+    let head = null; const lists = new Map();
+    const keep = (made, drop) => made.catch((e) => { drop(); throw e; }); // 取れなかった物は覚えない。次に取り直す
+    const start = () => head ??= keep((async () => {
+      const b = await get(0, HEAD), v = new DataView(b.buffer, b.byteOffset, b.length), far = (at) => Number(v.getBigUint64(at, true)); if (new TextDecoder().decode(b.subarray(0, 7)) !== 'PMTiles' || b[7] !== 3) throw fault();
+      const at = far(8), size = far(16); return { root: list(await open(b.subarray(at, at + size), b[97])), leaf: far(40), data: far(56), inside: b[97], outside: b[98] };
+    })(), () => { head = null; });
+    const branch = (h, e) => { if (!lists.has(e.at)) lists.set(e.at, keep(get(h.leaf + e.at, e.size).then((b) => open(b, h.inside)).then(list), () => lists.delete(e.at))); return lists.get(e.at); };
+    // 束にないタイルは null
+    async function tile(z, x, y) {
+      const h = await start(), id = number(z, x, y); let dir = h.root;
+      for (let depth = 0; depth < 4; depth++) {
+        let lo = 0, hi = dir.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (dir[m].id <= id) lo = m; else hi = m - 1; }
+        const e = dir[lo]; if (!e || e.id > id) return null;
+        if (e.run) return id < e.id + e.run ? open(await get(h.data + e.at, e.size), h.outside) : null;
+        dir = await branch(h, e);
+      }
+      throw fault();
+    }
+    return { tile };
+  }
+  return { create, number };
+})();
+if (typeof module !== 'undefined') module.exports = Archive;
+
+// 道: 区間の二つの端を、道に沿って結ぶ。結び方が一つに決まるときだけ答え、少しでも迷うときは null を返す。画面も意味も知らない。
+// 道の線は、国土地理院の最適化ベクトルタイルの道路中心線。渡された load から、要る所だけを順に読む。
+const Road = (() => {
+  const Z = 14, N = 2 ** Z, R = 6378137, rad = Math.PI / 180;
+  const NEAR = 75;    // 端が道からこれより離れていたら(m)、どの道の話か決めない。小数3桁の丸めで、およそ 70m ずれうる
+  const WINDS = 2;    // 道のりが、直線の何倍までなら認めるか。これより長いのは、途中の道がつながっていないとき
+  const BUDGET = 3;   // 別の道がないかを、直線の何倍の道のりまで調べるか
+  const BESIDE = 60;  // 選んだ道からこれより近い線(m)は、同じ道とみなす。上下線が分かれた道や、交差点の中
+  const RIVAL = 2.5;  // 別の道が、置き換わる部分の何倍までなら、迷う相手とみなすか
+  const TILES = 60, STEP = 30, JOIN = 1.5, SIGN = 15;
+  const GAP = 50;     // 行き止まりの先が、この近さ(m)で別の線に当たるなら、線の切れ目かもしれないとみて、別の道を探すときだけつなぐ
+  const STACK = 200;  // 重なった路線の番号の印は、この近さ(m)に並べて置かれている
+
+  // 件の名前に書かれた、道の種類と路線の番号。種類が書いていないか、二つ以上あれば null
+  function named(name) {
+    if (/自動車|高速|旧|沿い|並行|[市町村区]道(?!道(?!路))|農道|林道|\([市町村]\)/.test(name)) return null; // 「国道沿いの市道」のように、国道そのものではない
+    const country = /国道|\(国\)/.test(name), pref = /県道|都道|府道|道道(?!路)|\(主\)|\(一\)/.test(name); if (country === pref) return null;
+    const all = [...new Set([...name.matchAll(/(?:国道|\(国\))(\d+)号/g)].map((m) => m[1]))]; if (all.length > 1) return null;
+    return { kind: country ? '国道' : '都道府県道', number: all[0] ?? null };
+  }
+
+  const gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const onto = (p, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l)) : 0; return { x: a.x + t * dx, y: a.y + t * dy, t }; };
+  // タイルの中の部分だけを残す。はみ出しは隣のタイルにもあるので、縁でちょうど切ってつなぐ
+  function clip(part) {
+    const out = []; let run = null;
+    for (let i = 1; i < part.length; i++) {
+      const [a, b] = [part[i - 1], part[i]]; let t0 = 0, t1 = 1;
+      for (const k of [0, 1]) { const d = b[k] - a[k]; if (!d) { if (a[k] < 0 || a[k] > 1) t1 = -1; continue; } const u = -a[k] / d, v = (1 - a[k]) / d; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); }
+      if (t0 >= t1) { run = null; continue; }
+      const at = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (!run || t0 > 0) out.push(run = [at(t0)]); run.push(at(t1)); if (t1 < 1) run = null;
+    }
+    return out;
+  }
+
+  // 道のつながり。点は m の平面(その場所の縮みを直した物)に置く
+  function network() {
+    const nodes = [], links = [], cells = new Map(), key = (x, y) => `${Math.floor(x / 4)},${Math.floor(y / 4)}`;
+    function node(x, y, border) {
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const n of cells.get(key(x + 4 * i, y + 4 * j)) ?? []) if (Math.hypot(nodes[n].x - x, nodes[n].y - y) < JOIN) { nodes[n].border.push(...border); return n; }
+      const n = nodes.push({ x, y, border: [...border] }) - 1, k = key(x, y); links.push(new Map()); cells.has(k) ? cells.get(k).push(n) : cells.set(k, [n]); return n;
+    }
+    const join = (a, b) => { if (a === b) return; const d = gap(nodes[a], nodes[b]); links[a].set(b, d); links[b].set(a, d); };
+    const around = (p, r) => { const out = []; for (let x = p.x - r; x <= p.x + r + 4; x += 4) for (let y = p.y - r; y <= p.y + r + 4; y += 4) for (const n of cells.get(key(x, y)) ?? []) if (gap(nodes[n], p) <= r) out.push(n); return out; };
+    return { nodes, links, node, join, around };
+  }
+  // 行き止まりと、そのすぐ先にある線との組
+  function gaps(net) {
+    const out = new Map(), add = (a, b, d) => out.has(a) ? out.get(a).push([b, d]) : out.set(a, [[b, d]]);
+    net.links.forEach((l, n) => { if (l.size !== 1) return; for (const m of net.around(net.nodes[n], GAP)) if (m !== n && !l.has(m)) { const d = gap(net.nodes[n], net.nodes[m]); add(n, m, d); add(m, n, d); } });
+    return out;
+  }
+  // from: [[点, そこまでの道のり], …]  only: 通ってよい点か
+  // loose: 切れ目かもしれない所も渡る
+  function walk(net, from, limit, only = () => true, loose = null) {
+    const far = new Map(), back = new Map(), heap = []; // 小さい順に取り出す山
+    const push = (v) => { let i = heap.push(v) - 1; while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= v[0]) break; heap[i] = heap[j]; i = j; } heap[i] = v; };
+    const pop = () => { const top = heap[0], v = heap.pop(); if (heap.length) { let i = 0; for (;;) { let j = 2 * i + 1; if (j >= heap.length) break; if (j + 1 < heap.length && heap[j + 1][0] < heap[j][0]) j++; if (heap[j][0] >= v[0]) break; heap[i] = heap[j]; i = j; } heap[i] = v; } return top; };
+    for (const [n, d] of from) if (d < (far.get(n) ?? Infinity)) { far.set(n, d); push([d, n]); }
+    while (heap.length) { const [d, n] = pop(); if (d > far.get(n) || !only(n)) continue; for (const [m, l] of loose?.has(n) ? [...net.links[n], ...loose.get(n)] : net.links[n]) { const e = d + l; if (e <= limit && e < (far.get(m) ?? Infinity)) { far.set(m, e); back.set(m, n); push([e, m]); } } }
+    return { far, back };
+  }
+
+  // ends: [{ lat, lon }, { lat, lon }]  want: named の答え  load(x, y): z14 のタイルの { roads: [{ kind, parts }], signs: [{ text, at }] }
+  // 返すのは { path: 道に沿った [{ lat, lon }, …] }。決められなければ { why: 訳 }
+  async function trace(ends, want, load) {
+    const lat = (ends[0].lat + ends[1].lat) / 2, unit = 2 * Math.PI * R * Math.cos(lat * rad); // 世界の幅を 1 としたときの、この場所の長さ
+    const world = (p) => ({ x: (p.lon + 180) / 360 * unit, y: (1 - Math.asinh(Math.tan(p.lat * rad)) / Math.PI) / 2 * unit }), side = unit / N;
+    const [a, b] = ends.map(world), d = gap(a, b), net = network(), had = new Set(), signs = []; if (d < 1) return { why: '端が同じ' };
+    const id = (x, y) => `${x},${y}`;
+    async function take(list) {
+      const fresh = [...new Map(list.map((v) => [id(...v), v])).values()].filter((v) => !had.has(id(...v))); fresh.forEach((v) => had.add(id(...v))); if (had.size > TILES) return false;
+      for (const [[x, y], got] of await Promise.all(fresh.map(async (v) => [v, await load(...v)]))) {
+        const put = ([u, v]) => { const border = []; if (u < 1e-6) border.push([x - 1, y]); if (u > 1 - 1e-6) border.push([x + 1, y]); if (v < 1e-6) border.push([x, y - 1]); if (v > 1 - 1e-6) border.push([x, y + 1]); return net.node((x + u) * side, (y + v) * side, border); };
+        for (const s of got.signs) signs.push({ text: s.text, x: (x + s.at[0]) * side, y: (y + s.at[1]) * side });
+        for (const road of got.roads) if (road.kind === want.kind) for (const part of road.parts.flatMap(clip)) {
+          let last = put(part[0]);
+          for (let i = 1; i < part.length; i++) { const [p, q] = [part[i - 1], part[i]], n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) * side / STEP)); for (let k = 1; k <= n; k++) { const next = put([p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n]); net.join(last, next); last = next; } }
+        }
+      }
+      return true;
+    }
+    // 端の周りのタイルを読み、いちばん近い道の上の点を、つながりに足す
+    const around = (p) => [-NEAR, NEAR].flatMap((i) => [-NEAR, NEAR].map((j) => [Math.floor((p.x + i) / side), Math.floor((p.y + j) / side)]));
+    if (!(await take([a, b].flatMap(around)))) return { why: '広すぎる' };
+    const feet = [a, b].map((p) => { let best = null, least = NEAR; net.links.forEach((l, i) => l.forEach((_, j) => { if (i > j) return; const q = onto(p, net.nodes[i], net.nodes[j]), g = gap(p, q); if (g < least) { least = g; best = { q, i, j }; } })); return best; });
+    if (feet.some((f) => !f)) return { why: '端が道から遠い' };
+    const [from, to] = feet.map(({ q, i, j }) => { const n = net.node(q.x, q.y, []); net.join(n, i); net.join(n, j); return n; }); if (from === to) return { why: '端が同じ' };
+    // 端の近くにある線は、選ばなかったほうも全部たどる
+    const close = (p) => net.around(p, NEAR + STEP / 2).map((n) => [n, gap(p, net.nodes[n])]); let loose;
+    // 道をたどって届く所のタイルを、もう広がらなくなるまで読む
+    for (;;) {
+      loose = gaps(net);
+      const next = [[a, b], [b, a]].flatMap(([p, goal]) => [...walk(net, close(p), BUDGET * d, undefined, loose).far].flatMap(([m, l]) => (net.nodes[m].border.length && l + gap(net.nodes[m], goal) <= BUDGET * d ? net.nodes[m].border : [])).filter((v) => !had.has(id(...v))));
+      if (!next.length) break; if (!(await take(next))) return { why: '広すぎる' };
+    }
+    const { far, back } = walk(net, [[from, 0]], WINDS * d), long = far.get(to); if (long == null) return { why: 'つながらない' };
+    const joined = walk(net, [[from, 0]], BUDGET * d).far, path = [to]; while (path[0] !== from) path.unshift(back.get(path[0]));
+    const line = path.map((n) => net.nodes[n]), at = path.map((n) => far.get(n));
+    // 選んだ道への近さと、その道の上の位置
+    const beside = (p) => { let least = Infinity, s = 0; for (let i = 1; i < line.length; i++) { const q = onto(p, line[i - 1], line[i]), g = gap(p, q); if (g < least) { least = g; s = at[i - 1] + (at[i] - at[i - 1]) * q.t; } } return { least, s }; };
+    // 違う番号の印だけが道の上にあれば、別の道をたどっている
+    const own = signs.filter((s) => s.text === want.number);
+    if (want.number && signs.some((s) => s.text !== want.number && beside(s).least < SIGN && !own.some((o) => gap(o, s) < STACK))) return { why: '路線の番号が違う' };
+    // 名前の番号の印が両端の間にあるのに、選んだ道の近くには一つもなければ、本来の道はほかにある
+    const between = (s) => { const t = ((s.x - a.x) * (b.x - a.x) + (s.y - a.y) * (b.y - a.y)) / d ** 2; return t > 0.05 && t < 0.95 && gap(s, a) + gap(s, b) <= WINDS * d; };
+    if (own.some(between) && !own.some((s) => beside(s).least < STACK)) return { why: '路線の番号が違う' };
+    // 離れて、また戻る道があれば、どちらを通るのか決められない
+    const spots = net.nodes.map(beside), out = (n) => spots[n].least > BESIDE;
+    // 端の近くに、選んだ道とつながらず、離れていく線があれば、どちらの話か決められない
+    const lone = [a, b].flatMap(close).filter(([n]) => !joined.has(n)); if ([...walk(net, lone, BUDGET * d).far.keys()].some(out)) return { why: '端の近くに別の道がある' };
+    for (let n = 0; n < spots.length; n++) {
+      if (out(n)) continue; const start = [...net.links[n], ...(loose.get(n) ?? [])].filter(([m]) => out(m)); if (!start.length) continue;
+      for (const [m, l] of walk(net, start, BUDGET * d, out, loose).far) { if (out(m)) continue; const skip = Math.abs(spots[m].s - spots[n].s); if (skip > BESIDE && l <= RIVAL * skip && long - skip + l <= BUDGET * d) return { why: '別の道がある' }; }
+    }
+    return { path: line.map((p) => ({ lon: p.x / unit * 360 - 180, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * p.y / unit))) / rad })) };
+  }
+  return { named, trace, Z };
+})();
+if (typeof module !== 'undefined') module.exports = Road;
+
 // 下敷き: 国土地理院の地形図（標準地図）と標高。図のどこが大事か（文字枠で隠したくないか）も、地形図の色から測る。
 const Base = (() => {
   const SHEET = 'https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', MIN = 5, MAX = 18;
@@ -1534,6 +1776,7 @@ const Base = (() => {
   const CELL = 4, MARGIN = 0.16;
   const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', LIGHT = 1000000; // 1/100万と、それより小さい縮尺は淡色地図。標準地図は等高線と注記が込み合い、文字が読みにくい
   const pale = (frame) => frame.scale >= LIGHT * 0.999, paper = (frame) => (pale(frame) ? PALE : SHEET);
+  const LINES = 'https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/optimal_bvmap-v1.pmtiles'; // 最適化ベクトルタイル。{z}/{x}/{y}.pbf のほうは更新が止まっている
   const url = (form, z, x, y) => form.replace('{z}', z).replace('{x}', x).replace('{y}', y);
   // 画像を取る。つながらない、混んでいる、は取り直す。404 は「もともと画像がない範囲」（沖の海など）なので null
   // 測るときと描くときで同じ画像を使うため、取った物を持っておく
@@ -1551,6 +1794,20 @@ const Base = (() => {
     }
   }
   const tile = (address) => { if (!held.has(address)) held.set(address, take(address).catch((e) => { held.delete(address); throw e; })); return held.get(address); };
+  // 道の線。取れなければ誤りを投げ、呼んだ側は両矢印のままにする
+  const book = Archive.create(async (at, size) => {
+    for (let n = 0; ; n++) {
+      try { const stop = new AbortController(), late = setTimeout(() => stop.abort(), PATIENCE), res = await fetch(LINES, { headers: { Range: `bytes=${at}-${at + size - 1}` }, signal: stop.signal }); if (res.status === 206) return new Uint8Array(await res.arrayBuffer().finally(() => clearTimeout(late))); stop.abort(); clearTimeout(late); } catch { /* 下で取り直す */ }
+      if (n >= 1) throw new Error('道の線を取得できません'); await new Promise((r) => setTimeout(r, WAITS[n]));
+    }
+  });
+  const CENTRE = [2701, 2703, 2704], ROUTE = 2901; // 車の通る道の中心線(ふつうの所、橋と高架、トンネル)。徒歩道は使わない  国道番号の印
+  const laid = new Map();
+  function roads(x, y) {
+    const key = `${x},${y}`;
+    if (!laid.has(key)) laid.set(key, book.tile(Road.Z, x, y).then((b) => (b ? { roads: Mvt.read(b, 'RdCL').filter((f) => CENTRE.includes(f.at.vt_code)).map((f) => ({ kind: f.at.vt_rdctg, parts: f.parts })), signs: Mvt.read(b, 'Anno').filter((f) => f.at.vt_code === ROUTE).map((f) => ({ text: String(f.at.vt_text), at: f.parts[0][0] })) } : { roads: [], signs: [] })));
+    return laid.get(key);
+  }
   // 地図の部品にも、上の取り方で渡す。bare: 画像のない範囲が図に入ったか
   let bare = false, drawn = 0;
   const NONE = '図の範囲の画像を、配信元から一枚も取得できません。沖の海だけの範囲か、配信元の都合です。陸の地点を一つ足すか、時間をおいて開き直してください。';
@@ -1638,7 +1895,7 @@ const Base = (() => {
   const DEPTH = '。The bathymetric contours are derived from those contained within the GEBCO Digital Atlas, published by the BODC on behalf of IOC and IHO (2003) (https://www.gebco.net) 海上保安庁許可第292502号（水路業務法第25条に基づく類似刊行物）';
   const LIST = 'https://maps.gsi.go.jp/development/ichiran.html';
   const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !real(frame, photo) ? `国土地理院 地理院タイル（${pale(frame) ? '淡色' : '標準'}地図${level(frame) > 8 ? '' : pale(frame) ? SHORE : DEPTH + SHORE}）` : fine(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
-  return { real, floor, sheet, sound, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, LIST, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { roads, real, floor, sheet, sound, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, LIST, ROAD_CREDIT: '国土地理院最適化ベクトルタイル（道路の線）', DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();
 
 // 視点: 真上から見た図（k=0）と立体（k=1）の間を、同じ中心のまま行き来する。文字も意味も知らない。
@@ -1793,7 +2050,13 @@ const Lead = (() => {
       const f = font * 0.95; pen.font = `700 ${f}px ${family}`; const t = '続く', w = pen.measureText(t).width + f * 0.5, h = f * 1.4, x = Math.max(w / 2 + 3, Math.min(room - w / 2 - 3, q.x)), y = Math.max(h / 2 + 3, Math.min(svg.clientHeight - h / 2 - 3, q.y)); // 枠の中に収める
       return [make('rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, fill: p.color, stroke: '#fff', 'stroke-width': 1.4 }), make('text', { x: x - w / 2 + f * 0.25, y: y + f * 0.36, 'font-size': f, 'font-weight': 700, fill: '#fff' }, t)];
     }
+    // 道をなぞった線。端には短い線を立てる
+    function pathOf(p, s) {
+      const line = (points, stroke, width) => make('polyline', { points: points.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' '), fill: 'none', stroke, 'stroke-width': width, 'stroke-linejoin': 'round' }), W = p.bold * 2.1;
+      return [...s.posts.map((v) => line(v, '#fff', 6.5)), line(s.beam, '#fff', W + 4), ...s.posts.map((v) => line(v, p.color, 3)), line(s.beam, p.color, W)];
+    }
     function rodOf(p, s) {
+      if (s.traced) return pathOf(p, s);
       const [a, b] = s.beam, l = Math.hypot(b.x - a.x, b.y - a.y) || 1, u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l }, T = Math.min(p.bold * 4.2, l / 3), S = T * 0.42;
       const tip = (q, d) => `${q.x},${q.y} ${q.x + d * u.x * T - u.y * S},${q.y + d * u.y * T + u.x * S} ${q.x + d * u.x * T + u.y * S},${q.y + d * u.y * T - u.x * S}`;
       const line = (c, d, stroke, width) => make('line', { x1: c.x, y1: c.y, x2: d.x, y2: d.y, stroke, 'stroke-width': width }), at = (q, d) => ({ x: q.x + d * u.x * T * 0.8, y: q.y + d * u.y * T * 0.8 });
@@ -1865,14 +2128,27 @@ const breathe = () => new Promise((done) => { const c = new MessageChannel(); c.
 // 件ごとの印と区間の、画面上の形。両端が十分に離れた区間は両矢印に、近い区間は真ん中の印一つにする。重なる印は離す
 const centre = (it) => ({ lat: it.points.reduce((v, p) => v + p.lat, 0) / it.points.length, lon: it.points.reduce((v, p) => v + p.lon, 0) / it.points.length });
 function stage(items, frame, { least, reach }, fixed, ink) {
-  const ends = items.map((it) => { const q = it.points.map(frame.toScreen); return q.length > 1 && Span.long(q, frame.size) ? q : null; });
+  const ends = items.map((it) => { const q = it.points.map(frame.toScreen); return q.length > 1 && Span.long(q, frame.size) ? q : null; }), track = items.map((it, i) => (ends[i] && it.track ? it.track.map(frame.toScreen) : null));
   const { at, dots, lost } = Spread.apart(items.map((it, i) => ({ marks: ends[i] ? [] : [frame.toScreen(centre(it))], group: it.group, off: it.off })), least);
-  const spans = Span.pick(items.map((it, i) => ({ ends: ends[i], marks: ends[i] ?? at[i], group: it.group, off: it.off })), frame.size, reach, { fixed, ink });
+  const spans = Span.pick(items.map((it, i) => ({ ends: ends[i], track: track[i], marks: ends[i] ?? at[i], group: it.group, off: it.off })), frame.size, reach, { fixed, ink });
   return { spots: at.map((v, i) => (spans[i] ? [spans[i].mid] : v)), dots: dots.map((v, i) => (spans[i] ? [false] : v)), spans, lost };
+}
+
+// 区間を道に沿ってなぞれるなら、その線を件に付ける。一つに決まらない、線を取れない、待たせすぎるときは付けず、両矢印で描く
+async function follow(items) {
+  const late = new Promise((done) => setTimeout(done, 8000)), jobs = items.map(async (it) => {
+    // 町名までの件は、端の位置が道の上の本当の端ではない
+    const want = it.points.length > 1 && !it.coarse && Road.named(it.name); if (!want) return null;
+    try { const { path, why } = await Road.trace(it.points, want, Base.roads); if (why) console.info(`${it.name}: 道をなぞらない（${why}）`); return path ?? null; } catch (e) { console.warn(e); return null; }
+  });
+  const got = await Promise.all(jobs.map((job) => Promise.race([job, late]))); return items.map((it, i) => (got[i] ? { ...it, track: got[i] } : it));
 }
 
 // 凡例に載せる種類。「その他」は、いつも文字で書くので載せない
 const kindsOf = (items) => Object.keys(Lead.LOOK).filter((kind) => kind !== 'その他' && items.some((it) => it.states.some((s) => s.kind === kind)));
+
+// 区間が通る線。両端を結ぶ直線か、なぞった道
+const links = (items, put) => items.flatMap((it) => (it.points.length > 1 ? Span.pairs((it.track ?? it.points).map(put)) : []));
 
 // 縮尺を大きいほうから試し、図の中心も少しずらして、文字がすべて入る最も良い配置を選ぶ
 async function compose(want, lead, size, stamps, { tight, close }) {
@@ -1881,7 +2157,7 @@ async function compose(want, lead, size, stamps, { tight, close }) {
   const under = (p) => seals.some((r) => p.x > r.x - 12 && p.y > r.y - 12 && p.x < r.x + r.w + 12 && p.y < r.y + r.h + 12);
   // 件ごとの印は、先に全部の件で離しておく。足す前の配置でも、足した後と同じ所に印がある
   function solve(frame, group, small, options) {
-    const live = want.items.filter((it) => !it.off).map((it) => it.points.map(frame.toScreen)), at = small && Inset.corner(size, live.flat(), live.filter((q) => q.length > 1), seals), fixed = at ? [...seals, at] : seals;
+    const live = want.items.filter((it) => !it.off), at = small && Inset.corner(size, live.flatMap((it) => it.points.map(frame.toScreen)), links(live, frame.toScreen), seals), fixed = at ? [...seals, at] : seals;
     const { spots, dots, spans } = stage(want.items, frame, lead, fixed, options.ink), on = want.items.flatMap((it, i) => (it.group <= group ? [i] : []));
     // 大きく離した印の本当の位置も、枠で隠さない
     const avoid = on.flatMap((i) => { const q = frame.toScreen(centre(want.items[i])); return dots[i][0] ? [{ x: q.x - 2, y: q.y - 2, w: 4, h: 4 }] : []; });
@@ -1893,7 +2169,7 @@ async function compose(want, lead, size, stamps, { tight, close }) {
   for (const [step, wide] of [[0, true], [0, false], [1, true], [1, false]]) {
     const start = Range.start(want.items, size, step);
     if (!start) throw Base.fault('地点の範囲が広すぎて、まともな縮尺の一枚に収まりません。地域を分けて、別々の図にしてください。');
-    const mode = Range.style(start.scale), key = mode === 'line' && lead.plate(null, kindsOf(want.items.filter((it) => !it.off)), { points: want.items.filter((it) => !it.off).flatMap((it) => it.points.map(start.toScreen)) }); lead.dress(mode); sizes = lead.sizes; seals = key ? [...stamps, key] : stamps; // 1行の札では、凡例を枠の中に置く
+    const mode = Range.style(start.scale), key = mode === 'line' && lead.plate(null, kindsOf(want.items.filter((it) => !it.off)), { points: Range.marks(want.items.filter((it) => !it.off)).map(start.toScreen) }); lead.dress(mode); sizes = lead.sizes; seals = key ? [...stamps, key] : stamps; // 1行の札では、凡例を枠の中に置く
     // 混みすぎて読めない縮尺は使わない
     const { lost } = stage(want.items, start, lead, seals); if (lost.length) { if (win) break; return { lost }; }
     const small = wide && Inset.wanted(start.scale) ? await Base.around(start.centre, Inset.box(size)) : null; if (wide && !small) continue;
@@ -1959,19 +2235,20 @@ async function start() {
   // 図の下の文。at: いま見せている図の様子。{ lost: 置けない件の名前, seen: 図に入っている件数, nudged, tied, spans, brief, cut, careful, torn }
   const words = (at, photo, credit) => {
     const all = shown.length, seen = at.seen ?? all;
-    $('note').textContent = [seen < all ? `全${all}件のうち、この範囲の${seen}件。` : `${all}件${at.lost.length ? 'のうち' : '。'}`, at.lost.length ? `${seen < all ? '' : '、'}ほか${at.lost.length}件は文字を置けません: ${at.lost.join('、')}。` : '', '図にない場所は、情報がないことを示します。', at.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', at.torn ? '地図の一部を、配信元から取得できていません。' : '', at.nudged ? `重なる印は、離して描いています${at.tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', at.careful ? '破線の輪の印は、町の中の代表の位置で、起きた場所そのものではありません。' : '', at.spans ? '両矢印は区間の両端を示し、道の形は示しません。' : '', at.cut ? '「続く」と書いた所では、区間が図の外へ続いています。' : '', at.brief ? '短い区間は、印一つで示します。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : ''].join(''); $('note').append(...short.map((t) => el('span', t)));
-    const [head, tail] = credit.split('地理院タイル'); $('source').replaceChildren(`情報: ${want.source}　地図: ${head}`, el('a', '地理院タイル', { href: Base.LIST, target: '_blank', rel: 'noopener noreferrer' }), `${tail}に追記${at.solid ? `　${Base.DEM_CREDIT}` : ''}`);
+    $('note').textContent = [seen < all ? `全${all}件のうち、この範囲の${seen}件。` : `${all}件${at.lost.length ? 'のうち' : '。'}`, at.lost.length ? `${seen < all ? '' : '、'}ほか${at.lost.length}件は文字を置けません: ${at.lost.join('、')}。` : '', '図にない場所は、情報がないことを示します。', at.bare ? '地図の白い所は、配信元に画像がない範囲です。' : '', at.torn ? '地図の一部を、配信元から取得できていません。' : '', at.nudged ? `重なる印は、離して描いています${at.tied ? '（線の先の小さな点が、本当の位置）' : ''}。` : '', at.careful ? '破線の輪の印は、町の中の代表の位置で、起きた場所そのものではありません。' : '', at.traced ? '道に沿った太い線は、報告にある両端の間を、国土地理院の道路の線でたどった区間です。' : '', at.spans > (at.traced ?? 0) ? '両矢印は区間の両端を示し、道の形は示しません。' : '', at.cut ? '「続く」と書いた所では、区間が図の外へ続いています。' : '', at.brief ? '短い区間は、印一つで示します。' : '', photo ? PHOTO : want.photo ? 'この縮尺で使える写真がないため、背景は地形図です。' : ''].join(''); $('note').append(...short.map((t) => el('span', t)));
+    const [head, tail] = credit.split('地理院タイル'); $('source').replaceChildren(`情報: ${want.source}　地図: ${head}`, el('a', '地理院タイル', { href: Base.LIST, target: '_blank', rel: 'noopener noreferrer' }), `${tail}${at.traced ? `と${Base.ROAD_CREDIT}` : ''}に追記${at.solid ? `　${Base.DEM_CREDIT}` : ''}`);
   };
   // 資料に写す範囲（題名から出典まで）の外に、画面を見ている人への断りを出す
   $('tail').textContent = 'リンクに書かれた文字を、そのまま図にしたものです。内容と位置の正しさは、このサイトでは確かめていません。';
   // 前の書き方のリンクは、途中で切れていても見分けられない
   if (!want.whole) { const last = want.items.at(-1); $('tail').classList.add('warn'); $('tail').textContent += `このリンクには、終わりの印「/以上」がありません。途中で切れていないか、件数と、最後の件「${last.name} ${last.states.map((s) => s.text).join('、')}」を確かめてください。`; }
   watch(); whole();
+  want.items = await follow(want.items);
   // 図を幅 15cm で貼ったときの 1 ポイント。題名から出典までの文字の大きさは、これで決める
   // 横に長すぎる図は、幅 15cm で貼ると低く潰れて縮尺も小さくなる。窓が横に長いときは、図の幅を詰める
   const FLAT = 1.8, point = () => $('figure').style.setProperty('--pt', `${$('map').clientWidth / 425.2}px`), slim = () => { point(); if (document.documentElement.classList.contains('small')) return; for (let n = 0; n < 12; n++) { const over = $('map').clientWidth - FLAT * $('map').clientHeight; if (over < 4) break; $('figure').style.maxWidth = `${Math.round($('figure').offsetWidth - over * 0.6)}px`; point(); } }; slim();
   // 注記を入れてから図の高さを決めて固定する。背景を写真に替えても並びが変わらないよう、いつも長いほうの文で測る
-  words({ lost: [], spans: shown.filter((it) => it.points.length > 1).length }, true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '北が上　1/20,000,000（幅15cmのとき）'; slim(); $('scale').textContent = '図を組んでいます';
+  words({ lost: [], spans: 2 * shown.filter((it) => it.points.length > 1).length, traced: want.items.filter((it) => it.track).length }, true, '国土地理院 地理院タイル（全国最新写真）'); $('scale').textContent = '北が上　1/20,000,000（幅15cmのとき）'; slim(); $('scale').textContent = '図を組んでいます';
   const tall = (h) => { $('field').style.flex = `0 0 ${h}px`; $('field').style.height = `${h}px`; };
   tall($('field').offsetHeight);
   let size = { w: $('map').clientWidth, h: $('map').clientHeight }; const full = size.h;
@@ -2005,19 +2282,20 @@ async function start() {
   try { view = View.create('map', frame, photo, Base); } catch (e) { throw Object.assign(e, { say: 'このブラウザでは、地図の表示（WebGL2）が使えません。別のブラウザか、別の端末で開いてください。' }); }
 
   // いま見せている図。put: 地点を画面の位置に直す関数  ways: 区間の矢印を引く側と離す長さ
-  const items = want.items, rods = (put, ways) => items.map((it, i) => (ways[i] == null ? null : Span.shape(it.points.map(put), ways[i])));
+  const items = want.items, rods = (put, ways) => items.map((it, i) => (ways[i] == null ? null : Span.shape(it.points.map(put), ways[i], it.track?.map(put))));
+  const usual = (i) => (items[i].track ? 0.5 : lead.reach);
   const truth = (put) => items.map((it) => [put(centre(it))]);
   // 印と区間の位置を求める。ways がなければ、前に選んだ側のまま(初めて両矢印になる区間は、決まった側)
   function place(at, ways) {
-    const s = stage(items, at, lead, [], null), side = s.spans.map((v, i) => (v && !s.lost.includes(i) ? ways[i] ?? lead.reach : null)), still = rods(at.toScreen, side);
+    const s = stage(items, at, lead, [], null), side = s.spans.map((v, i) => (v && !s.lost.includes(i) ? ways[i] ?? usual(i) : null)), still = rods(at.toScreen, side);
     const mids = still.map((v) => v && Span.middle(v, at.size)), spots = s.spots.map((v, i) => (still[i] ? [mids[i] ?? still[i].mid] : v)), real = truth(at.toScreen);
     const inside = (p) => p.x > 0 && p.y > 0 && p.x < size.w && p.y < size.h;
     return { frame: at, ways: side, still, spots, real, dots: s.dots, crowd: s.lost.filter((i) => !items[i].off).length > 0, cuts: still.map((v) => (v ? Span.cuts(v, at.size) : [])), seen: items.map((it, i) => !it.off && (still[i] ? Boolean(mids[i]) || it.points.map(at.toScreen).some(inside) : inside(spots[i][0]))) };
   }
   // 図の下の文に書くことを、いまの図から拾う
   function facts(at, lost) {
-    const live = items.flatMap((it, i) => (at.seen[i] ? [i] : [])), spans = live.filter((i) => at.still[i]).length;
-    return { lost: lost.map((i) => items[i].name), seen: live.length, nudged: live.some((i) => !at.still[i] && Math.hypot(at.spots[i][0].x - at.real[i][0].x, at.spots[i][0].y - at.real[i][0].y) > 1), tied: live.some((i) => at.dots[i][0]), spans, brief: live.filter((i) => items[i].points.length > 1).length - spans, cut: live.some((i) => at.cuts[i].length), careful: at.mode === 'town' && live.some((i) => items[i].coarse), ...ground, solid: view.k > 0 };
+    const live = items.flatMap((it, i) => (at.seen[i] ? [i] : [])), spans = live.filter((i) => at.still[i]).length, traced = live.filter((i) => at.still[i]?.traced).length;
+    return { lost: lost.map((i) => items[i].name), seen: live.length, nudged: live.some((i) => !at.still[i] && Math.hypot(at.spots[i][0].x - at.real[i][0].x, at.spots[i][0].y - at.real[i][0].y) > 1), tied: live.some((i) => at.dots[i][0]), spans, traced, brief: live.filter((i) => items[i].points.length > 1).length - spans, cut: live.some((i) => at.cuts[i].length), careful: at.mode === 'town' && live.some((i) => items[i].coarse), ...ground, solid: view.k > 0 };
   }
   // 下敷きの様子。torn: 取れない画像がある  bare: もともと画像のない所がある
   let ground = { torn: false, bare: Base.bare };
@@ -2025,8 +2303,8 @@ async function start() {
   // 動かした図の枠の中に、件数と縮尺を書く。枠だけを写しても、続きがあるとわかる
   // where: 添え書きを置く隅の選び方。立体では場所により縮尺が違うので、縮尺は書かない
   const caption = (at, lost, where) => { const n = at.seen.filter(Boolean).length, all = shown.length; return lead.plate(at === first ? null : [`${n < all ? `全${all}件のうち${n}件` : `全${all}件`}${lost ? `(${lost}件は文字なし)` : ''}`, view.k > 0 ? '立体表示' : `${Frame.name(at.frame.scale)}(幅15cmのとき)`], legendOf(at.mode, items.filter((_, i) => at.seen[i])), where); };
-  // 添え書きが避ける点。印と、区間の矢印の途中
-  const clear = (at) => items.flatMap((_, i) => { if (!at.seen[i]) return []; const s = at.still[i]; return s ? s.posts.map((v) => v[0]).concat(Array.from({ length: 25 }, (_, n) => ({ x: s.beam[0].x + (s.beam[1].x - s.beam[0].x) * n / 24, y: s.beam[0].y + (s.beam[1].y - s.beam[0].y) * n / 24 }))) : at.spots[i]; });
+  // 添え書きが避ける点。印と、区間の矢印か線の途中
+  const clear = (at) => items.flatMap((_, i) => { if (!at.seen[i]) return []; const s = at.still[i]; return s ? s.posts.map((v) => v[0]).concat(Array.from({ length: 25 }, (_, n) => Span.along(s.beam, n / 24))) : at.spots[i]; });
   function corner(inset, at) { if (!inset) return lead.inset(null); const q = at.toScreen(inset.centre), r = at.metres / inset.metres; lead.inset(inset.at, inset, at, { x: (size.w / 2 - q.x) * r, y: (size.h / 2 - q.y) * r }); }
   // 開いたときの図
   const first = { ...place(frame, plan.ways), boxes: plan.boxes, lost: plan.missing, inset: plan.inset, fixed: plan.fixed, mode: Range.style(frame.scale), corner: plan.corner };
@@ -2084,9 +2362,9 @@ async function start() {
     const me = ++trip, at = now.frame, sizes = lead.sizes; view.resheet(); report(now);
     const [small, ink] = await Promise.all([Inset.wanted(at.scale * 0.999) ? Base.around(at.centre, Inset.box(size)) : null, Base.measure(at).then((f) => f(0, 0), () => null)]);
     if (me !== trip || view.k > 0) return;
-    const q = items.flatMap((it, i) => (now.seen[i] ? [it.points.map(at.toScreen)] : [])), plate = caption(now, now.seen.filter(Boolean).length, { points: clear(now) }), seals = plate ? [...stamps, plate] : stamps, spot = small && Inset.corner(size, q.flat(), q.filter((v) => v.length > 1), seals), inset = spot && { at: spot, ...small, centre: at.centre }, fixed = spot ? [...seals, spot] : seals;
+    const live = items.filter((_, i) => now.seen[i]), plate = caption(now, now.seen.filter(Boolean).length, { points: clear(now) }), seals = plate ? [...stamps, plate] : stamps, spot = small && Inset.corner(size, live.flatMap((it) => it.points.map(at.toScreen)), links(live, at.toScreen), seals), inset = spot && { at: spot, ...small, centre: at.centre }, fixed = spot ? [...seals, spot] : seals;
     // 初めて両矢印になった区間だけ、引く側を選ぶ
-    const fresh = stage(items, at, lead, fixed, ink).spans, next = place(at, now.ways.map((w, i) => (w != null && w !== lead.reach ? w : fresh[i]?.way ?? w)));
+    const fresh = stage(items, at, lead, fixed, ink).spans, next = place(at, now.ways.map((w, i) => (w != null && w !== usual(i) ? w : fresh[i]?.way ?? w)));
     const on = items.flatMap((_, i) => (next.seen[i] ? [i] : [])), avoid = on.flatMap((i) => (next.dots[i][0] ? [{ x: next.real[i][0].x - 2, y: next.real[i][0].y - 2, w: 4, h: 4 }] : []));
     const done = Layout.solve(on.map((i) => ({ marks: next.spots[i], posts: next.still[i]?.posts, beam: next.still[i]?.beam, ...sizes[i] })), size, { fixed, avoid, ink, tight, close: on.length > 20, quick: on.length > 30, keep: on.map((i) => now.boxes[i]) });
     const boxes = items.map(() => null); on.forEach((i, n) => { boxes[i] = done.boxes[n]; });

@@ -88,7 +88,13 @@ const Lead = (() => {
       const f = font * 0.95; pen.font = `700 ${f}px ${family}`; const t = '続く', w = pen.measureText(t).width + f * 0.5, h = f * 1.4, x = Math.max(w / 2 + 3, Math.min(room - w / 2 - 3, q.x)), y = Math.max(h / 2 + 3, Math.min(svg.clientHeight - h / 2 - 3, q.y)); // 枠の中に収める
       return [make('rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, fill: p.color, stroke: '#fff', 'stroke-width': 1.4 }), make('text', { x: x - w / 2 + f * 0.25, y: y + f * 0.36, 'font-size': f, 'font-weight': 700, fill: '#fff' }, t)];
     }
+    // 道をなぞった線。端には短い線を立てる
+    function pathOf(p, s) {
+      const line = (points, stroke, width) => make('polyline', { points: points.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' '), fill: 'none', stroke, 'stroke-width': width, 'stroke-linejoin': 'round' }), W = p.bold * 2.1;
+      return [...s.posts.map((v) => line(v, '#fff', 6.5)), line(s.beam, '#fff', W + 4), ...s.posts.map((v) => line(v, p.color, 3)), line(s.beam, p.color, W)];
+    }
     function rodOf(p, s) {
+      if (s.traced) return pathOf(p, s);
       const [a, b] = s.beam, l = Math.hypot(b.x - a.x, b.y - a.y) || 1, u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l }, T = Math.min(p.bold * 4.2, l / 3), S = T * 0.42;
       const tip = (q, d) => `${q.x},${q.y} ${q.x + d * u.x * T - u.y * S},${q.y + d * u.y * T + u.x * S} ${q.x + d * u.x * T + u.y * S},${q.y + d * u.y * T - u.x * S}`;
       const line = (c, d, stroke, width) => make('line', { x1: c.x, y1: c.y, x2: d.x, y2: d.y, stroke, 'stroke-width': width }), at = (q, d) => ({ x: q.x + d * u.x * T * 0.8, y: q.y + d * u.y * T * 0.8 });

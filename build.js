@@ -1,7 +1,7 @@
 // 依存なしで、1 ファイルの dist/index.html を作る: node build.js
 const fs = require('node:fs');
 const read = (p) => fs.readFileSync(`${__dirname}/${p}`, 'utf8');
-const PARTS = ['pulse', 'intent', 'frame', 'range', 'spread', 'layout', 'span', 'inset', 'base', 'view', 'lead', 'rule', 'app'];
+const PARTS = ['pulse', 'intent', 'frame', 'range', 'spread', 'layout', 'span', 'inset', 'mvt', 'archive', 'road', 'base', 'view', 'lead', 'rule', 'app'];
 let html = read('src/index.html');
 // MapLibre は ES モジュールだけで配られる。中身は変えず、書き出しの一覧を読んで、部品が使う maplibregl という名前につなぐ
 function bridge(text) {

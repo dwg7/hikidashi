@@ -6,6 +6,7 @@ const Base = (() => {
   const CELL = 4, MARGIN = 0.16;
   const PALE = 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', LIGHT = 1000000; // 1/100万と、それより小さい縮尺は淡色地図。標準地図は等高線と注記が込み合い、文字が読みにくい
   const pale = (frame) => frame.scale >= LIGHT * 0.999, paper = (frame) => (pale(frame) ? PALE : SHEET);
+  const LINES = 'https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/optimal_bvmap-v1.pmtiles'; // 最適化ベクトルタイル。{z}/{x}/{y}.pbf のほうは更新が止まっている
   const url = (form, z, x, y) => form.replace('{z}', z).replace('{x}', x).replace('{y}', y);
   // 画像を取る。つながらない、混んでいる、は取り直す。404 は「もともと画像がない範囲」（沖の海など）なので null
   // 測るときと描くときで同じ画像を使うため、取った物を持っておく
@@ -23,6 +24,20 @@ const Base = (() => {
     }
   }
   const tile = (address) => { if (!held.has(address)) held.set(address, take(address).catch((e) => { held.delete(address); throw e; })); return held.get(address); };
+  // 道の線。取れなければ誤りを投げ、呼んだ側は両矢印のままにする
+  const book = Archive.create(async (at, size) => {
+    for (let n = 0; ; n++) {
+      try { const stop = new AbortController(), late = setTimeout(() => stop.abort(), PATIENCE), res = await fetch(LINES, { headers: { Range: `bytes=${at}-${at + size - 1}` }, signal: stop.signal }); if (res.status === 206) return new Uint8Array(await res.arrayBuffer().finally(() => clearTimeout(late))); stop.abort(); clearTimeout(late); } catch { /* 下で取り直す */ }
+      if (n >= 1) throw new Error('道の線を取得できません'); await new Promise((r) => setTimeout(r, WAITS[n]));
+    }
+  });
+  const CENTRE = [2701, 2703, 2704], ROUTE = 2901; // 車の通る道の中心線(ふつうの所、橋と高架、トンネル)。徒歩道は使わない  国道番号の印
+  const laid = new Map();
+  function roads(x, y) {
+    const key = `${x},${y}`;
+    if (!laid.has(key)) laid.set(key, book.tile(Road.Z, x, y).then((b) => (b ? { roads: Mvt.read(b, 'RdCL').filter((f) => CENTRE.includes(f.at.vt_code)).map((f) => ({ kind: f.at.vt_rdctg, parts: f.parts })), signs: Mvt.read(b, 'Anno').filter((f) => f.at.vt_code === ROUTE).map((f) => ({ text: String(f.at.vt_text), at: f.parts[0][0] })) } : { roads: [], signs: [] })));
+    return laid.get(key);
+  }
   // 地図の部品にも、上の取り方で渡す。bare: 画像のない範囲が図に入ったか
   let bare = false, drawn = 0;
   const NONE = '図の範囲の画像を、配信元から一枚も取得できません。沖の海だけの範囲か、配信元の都合です。陸の地点を一つ足すか、時間をおいて開き直してください。';
@@ -110,5 +125,5 @@ const Base = (() => {
   const DEPTH = '。The bathymetric contours are derived from those contained within the GEBCO Digital Atlas, published by the BODC on behalf of IOC and IHO (2003) (https://www.gebco.net) 海上保安庁許可第292502号（水路業務法第25条に基づく類似刊行物）';
   const LIST = 'https://maps.gsi.go.jp/development/ichiran.html';
   const credit = (frame, photo, inset) => (inset ? `${credit(frame, photo)}と淡色地図（位置図）` : !real(frame, photo) ? `国土地理院 地理院タイル（${pale(frame) ? '淡色' : '標準'}地図${level(frame) > 8 ? '' : pale(frame) ? SHORE : DEPTH + SHORE}）` : fine(frame) >= SHARP - 2 ? '国土地理院 地理院タイル（全国最新写真）' : `国土地理院 地理院タイル（全国ランドサットモザイク画像。${LANDSAT}）`);
-  return { real, floor, sheet, sound, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, LIST, DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
+  return { roads, real, floor, sheet, sound, SHEET: SHEET_LAYER, around, measure, serve, check, fault, height, SHADE, get bare() { return bare; }, style, credit, LIST, ROAD_CREDIT: '国土地理院最適化ベクトルタイル（道路の線）', DEM_CREDIT: '標高: 国土地理院のデータを加工した mapterhorn-japan-bridge' };
 })();
